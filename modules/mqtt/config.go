@@ -31,8 +31,8 @@ type ModuleConfig struct {
 	// ssl://broker:8883. An ssl:// or tls:// address connects over TLS.
 	BrokerURL string `toml:"broker_url" json:"broker_url" form:"required"`
 
-	// MQTTClientID identifies the broker session. When empty, the connection uses
-	// maestro-mqtt for the default tenant or maestro-mqtt-<UUID> for other tenants.
+	// MQTTClientID is the operator-controlled component of the broker session ID.
+	// A non-default tenant UUID is appended to keep tenants distinct.
 	MQTTClientID string `toml:"mqtt_client_id" json:"mqtt_client_id"`
 
 	// AuthMethod controls broker authentication. Supported values are "none"
@@ -83,9 +83,9 @@ func (c ModuleConfig) connectionConfig(ctx context.Context) (ModuleConfig, error
 	}
 	if c.MQTTClientID == "" {
 		c.MQTTClientID = "maestro-mqtt"
-		if tenantUUID != tenant.DefaultTenantUUID {
-			c.MQTTClientID += "-" + tenantUUID.String()
-		}
+	}
+	if tenantUUID != tenant.DefaultTenantUUID {
+		c.MQTTClientID += "-" + tenantUUID.String()
 	}
 	return c, nil
 }
