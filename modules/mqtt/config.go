@@ -31,8 +31,8 @@ type ModuleConfig struct {
 	// ssl://broker:8883. An ssl:// or tls:// address connects over TLS.
 	BrokerURL string `toml:"broker_url" json:"broker_url" form:"required"`
 
-	// MQTTClientID is the operator-controlled component of the broker session ID.
-	// A non-default tenant UUID is appended to keep tenants distinct.
+	// MQTTClientID is the exact broker session ID when set. An unset ID
+	// derives a tenant-unique default.
 	MQTTClientID string `toml:"mqtt_client_id" json:"mqtt_client_id"`
 
 	// AuthMethod controls broker authentication. Supported values are "none"
@@ -67,6 +67,10 @@ func (ModuleConfig) Dependencies() []string {
 	return []string{"signalstore"}
 }
 
+// LegacyWorkflowNames routes in-flight runs of the former schedule workflow
+// through the dynamic loader until their histories complete.
+func (ModuleConfig) LegacyWorkflowNames() []string { return []string{"ensure_connected"} }
+
 // connectionConfig derives a stable broker session name from the activity's
 // tenant identity. It returns a copy so the saved configuration stays unchanged.
 func (c ModuleConfig) connectionConfig(ctx context.Context) (ModuleConfig, error) {
@@ -83,9 +87,9 @@ func (c ModuleConfig) connectionConfig(ctx context.Context) (ModuleConfig, error
 	}
 	if c.MQTTClientID == "" {
 		c.MQTTClientID = "maestro-mqtt"
-	}
-	if tenantUUID != tenant.DefaultTenantUUID {
-		c.MQTTClientID += "-" + tenantUUID.String()
+		if tenantUUID != tenant.DefaultTenantUUID {
+			c.MQTTClientID += "-" + tenantUUID.String()
+		}
 	}
 	return c, nil
 }
