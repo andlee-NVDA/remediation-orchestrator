@@ -80,6 +80,7 @@ go_test(
     srcs = [
         "config_ref_probe_test.go",
         "dynamic_http_mux_cache_test.go",
+        "mqtt_legacy_test.go",
         "runtime_cache_test.go",
     ],
     embed = [":moduleloader"],
