@@ -80,13 +80,11 @@ go_test(
     srcs = [
         "config_ref_probe_test.go",
         "dynamic_http_mux_cache_test.go",
-        "mqtt_legacy_test.go",
         "runtime_cache_test.go",
     ],
     embed = [":moduleloader"],
     deps = [
         "//modules",
-        "//modules/mqtt",
         "//sdk/scriptrt",
         "//sdk/tenant",
         "//sdk/tenantcontext",
@@ -94,7 +92,6 @@ go_test(
         "//sdk/workflowexec",
         "@com_github_neilotoole_slogt//:slogt",
         "@io_temporal_go_sdk//activity",
-        "@io_temporal_go_sdk//temporal",
         "@io_temporal_go_sdk//testsuite",
         "@io_temporal_go_sdk//workflow",
     ],
