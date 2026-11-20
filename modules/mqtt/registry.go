@@ -463,7 +463,6 @@ func (r *topicRegistry) acceptMessage(baseContext context.Context, topic string,
 	}
 	r.mu.RUnlock()
 
-	skippedOversize := false
 	if len(subs) != 0 {
 		message := forwardingMessage{Topic: topic, Payload: payload, Recipients: subs}
 		size, err := forwardingCheckpointSize(nil, message)
@@ -473,7 +472,6 @@ func (r *topicRegistry) acceptMessage(baseContext context.Context, topic string,
 		}
 		if size > maxForwardingCheckpointBytes {
 			r.logger.Warn("MQTT forwarding envelope exceeds checkpoint; skipping on_topic delivery", "topic", topic, "payload_bytes", len(body), "checkpoint_bytes", size, "recipients", len(subs))
-			skippedOversize = true
 		} else {
 			ctx, cancel := context.WithTimeout(baseContext, forwardingAdmissionTimeout)
 			err := r.acceptForwarding(ctx, message)
@@ -506,7 +504,7 @@ func (r *topicRegistry) acceptMessage(baseContext context.Context, topic string,
 		}
 	}
 
-	return !skippedOversize || baseContext.Err() == nil
+	return true
 }
 
 // startMachineStateWorkflowWithRetry gives workflow-start failures a prompt,
