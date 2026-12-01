@@ -55,6 +55,7 @@ go_test(
     name = "mqtt_test",
     srcs = [
         "close_test.go",
+        "collector_owner_test.go",
         "config_test.go",
         "consumer_health_test.go",
         "forwarder_test.go",
