@@ -198,12 +198,6 @@ type DataHallConfig struct {
 	// RESTBaseURL is the endpoint for this data hall's carbide-rest-api.
 	RESTBaseURL string `toml:"rest_base_url"`
 
-	// SiteID supplies the site for this connection's tenant-operations VPC and
-	// is a fallback when resolving a machine's network context. It does not
-	// select a connection or filter list_machines, which forwards
-	// the caller's optional site_id to NICo.
-	SiteID string `toml:"site_id"`
-
 	// MaestroVPCID is the authoritative Remediation Orchestrator/Agent VPC for this data hall.
 	// Dynamic break-fix peering connects this VPC to the site's deterministic
 	// Break-Fix VPC.

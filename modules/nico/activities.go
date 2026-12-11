@@ -27,7 +27,6 @@ import (
 // dataHallEntry holds the REST and gRPC clients available for one data hall.
 type dataHallEntry struct {
 	cluster      string
-	siteID       string
 	maestroVPCID string
 	client       *client
 	admin        *adminClient
@@ -196,7 +195,6 @@ func newActivities(cfg *ModuleConfig, dispatchers ...CallHomeDispatcher) (*activ
 
 		a.halls = append(a.halls, dataHallEntry{
 			cluster:       dh.Cluster,
-			siteID:        dh.SiteID,
 			maestroVPCID:  dh.MaestroVPCID,
 			client:        restClient,
 			admin:         admin,

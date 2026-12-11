@@ -222,7 +222,7 @@ func mixedDataHallConfig() ModuleConfig {
 	cfg.AdminClientKeyPath = "/run/client.key"
 	cfg.AdminRootCAPath = "/run/ca.crt"
 	cfg.DataHalls = []DataHallConfig{
-		{Cluster: "grpc-only", SiteID: "site-a", AdminGRPCAddr: "grpc.example.test:443"},
+		{Cluster: "grpc-only", AdminGRPCAddr: "grpc.example.test:443"},
 		{Cluster: "rest-only", RESTBaseURL: "https://rest.example.test"},
 		{Cluster: "both", RESTBaseURL: "https://both.example.test", AdminGRPCAddr: "both.example.test:443"},
 	}

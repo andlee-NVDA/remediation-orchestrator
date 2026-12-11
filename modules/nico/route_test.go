@@ -162,8 +162,8 @@ func twoRouteActivities(t *testing.T, sharedSite bool) (*activities, *routeFake,
 	dh1 := newRouteFake(t, dh1Site)
 	dh2 := newRouteFake(t, routeTestSiteDH2)
 	a := &activities{halls: []dataHallEntry{
-		{cluster: "dh1", siteID: dh1Site, client: dh1.rest},
-		{cluster: "dh2", siteID: routeTestSiteDH2, client: dh2.rest},
+		{cluster: "dh1", client: dh1.rest},
+		{cluster: "dh2", client: dh2.rest},
 	}}
 	return a, dh1, dh2
 }
@@ -462,7 +462,6 @@ func TestDeleteVPCPeeringTreatsNotFoundOnRoutedConnectionAsDeleted(t *testing.T)
 func TestRESTBackedActivitiesReportMissingRESTClientWithoutPanic(t *testing.T) {
 	cfg := validConfig()
 	cfg.DataHalls[0].RESTBaseURL = ""
-	cfg.DataHalls[0].SiteID = routeTestSiteDH2
 	cfg.DataHalls[0].AdminGRPCAddr = "localhost:1"
 	cfg.DataHalls[0].AdminGRPCAuthority = "admin.example.com"
 	cfg.DataHalls[0].AdminClientCertPath = "/run/admin/client.crt"
@@ -503,8 +502,8 @@ func twoRouteConfig() ModuleConfig {
 	cfg.AdminClientKeyPath = "/run/admin/client.key"
 	cfg.AdminRootCAPath = "/run/admin/ca.pem"
 	cfg.DataHalls = []DataHallConfig{
-		{Cluster: "dh-direct", RESTBaseURL: "http://localhost:18081", SiteID: routeTestSiteDH1, AdminGRPCAddr: "localhost:1"},
-		{Cluster: "dh2-agent", SiteID: routeTestSiteDH2, AgentRESTURL: "https://agent.example.com", AgentGRPCAddr: "localhost:1", AgentTLSServerName: "agent.example.com"},
+		{Cluster: "dh-direct", RESTBaseURL: "http://localhost:18081", AdminGRPCAddr: "localhost:1"},
+		{Cluster: "dh2-agent", AgentRESTURL: "https://agent.example.com", AgentGRPCAddr: "localhost:1", AgentTLSServerName: "agent.example.com"},
 	}
 	return cfg
 }
@@ -919,11 +918,10 @@ def main():
 	}
 }
 
-// A4: two exact routes to one site, one direct and one through the Agent
-// relay, stay distinguishable by name all the way through NewModule.
+// A4: two exact routes, one direct and one through the Agent relay, stay
+// distinguishable by name all the way through NewModule.
 func TestNewModuleDistinguishesTwoRoutesToOneSite(t *testing.T) {
 	cfg := twoRouteConfig()
-	cfg.DataHalls[0].SiteID = routeTestSiteDH2
 	mod, err := NewModule(&cfg, workertest.NewRecordingWorker())
 	if err != nil {
 		t.Fatalf("NewModule: %v", err)
@@ -940,9 +938,6 @@ func TestNewModuleDistinguishesTwoRoutesToOneSite(t *testing.T) {
 	relay, err := mod.activities.routeEntry("dh2-agent")
 	if err != nil || relay.cluster != "dh2-agent" || relay.client.agent == nil {
 		t.Fatalf("routeEntry(dh2-agent) = %+v, %v; want the Agent relay route", relay, err)
-	}
-	if direct.siteID != relay.siteID {
-		t.Fatalf("configured sites differ: %q vs %q", direct.siteID, relay.siteID)
 	}
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 	if err := runRoutingScript(t, mod, env, `nico.list_machines("")`); err == nil {

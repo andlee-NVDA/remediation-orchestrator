@@ -65,8 +65,8 @@ func TestGeneratedRESTSelectsConnectionAndPreservesPagination(t *testing.T) {
 			cfg := validConfig()
 			cfg.SSATokenURL = upstream.URL + "/token"
 			cfg.DataHalls = []DataHallConfig{
-				{Cluster: "wrong-hall", RESTBaseURL: wrong.URL, SiteID: "configured-site"},
-				{Cluster: "selected-hall", RESTBaseURL: upstream.URL, SiteID: "configured-site"},
+				{Cluster: "wrong-hall", RESTBaseURL: wrong.URL},
+				{Cluster: "selected-hall", RESTBaseURL: upstream.URL},
 			}
 			w := workertest.NewRecordingWorker()
 			module, err := NewModule(&cfg, w)
