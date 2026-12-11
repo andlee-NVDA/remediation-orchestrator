@@ -188,7 +188,7 @@ func resolveMachineNetworkContext(ctx context.Context, entry *dataHallEntry, mac
 		MachineID:  machine.ID,
 		Hostname:   machine.Hostname,
 		DataHall:   entry.cluster,
-		SiteID:     firstNonEmpty(machine.SiteID, entry.siteID),
+		SiteID:     machine.SiteID,
 		TenantID:   machine.TenantID,
 		InstanceID: machine.InstanceID,
 		Machine:    machine,
@@ -215,7 +215,7 @@ func resolveMachineNetworkContext(ctx context.Context, entry *dataHallEntry, mac
 		resolved.Subnet = subnet
 		resolved.SubnetID = subnet.ID
 		resolved.TargetVPCID = subnet.VPCID
-		resolved.SiteID = firstNonEmpty(firstNonEmpty(resolved.SiteID, subnet.SiteID), entry.siteID)
+		resolved.SiteID = firstNonEmpty(resolved.SiteID, subnet.SiteID)
 	}
 
 	if resolved.TargetVPCID == "" {
@@ -228,7 +228,7 @@ func resolveMachineNetworkContext(ctx context.Context, entry *dataHallEntry, mac
 			return nil, fmt.Errorf("get VPC %q for machine %q: %w", resolved.TargetVPCID, machine.ID, err)
 		}
 		resolved.TargetVPC = vpc
-		resolved.SiteID = firstNonEmpty(firstNonEmpty(resolved.SiteID, vpc.SiteID), entry.siteID)
+		resolved.SiteID = firstNonEmpty(resolved.SiteID, vpc.SiteID)
 		resolved.TenantID = firstNonEmpty(resolved.TenantID, vpc.TenantID)
 	}
 

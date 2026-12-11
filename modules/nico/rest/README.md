@@ -42,7 +42,7 @@ must match the configured `cluster`. The Agent owns its local NICo credentials;
 scripts use the same generated functions and `data_hall` argument.
 
 `nico.get_data_hall_contexts()` returns read-only `DataHallContext` objects with
-`name`, `site_id`, `rest_enabled`, `grpc_enabled`, and `preferred_api`. These reflect
+`name`, `rest_enabled`, `grpc_enabled`, and `preferred_api`. These reflect
 configured routes, not endpoint health, and are recorded for workflow replay.
 `preferred_api` is `"rest"` when REST is enabled and `"grpc"` otherwise. Discovery
 makes no network requests.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"go.temporal.io/sdk/testsuite"
@@ -314,6 +315,33 @@ func TestResolveMachineNetworkContextActivityReturnsSuccessFalseWhenVPCCannotBeR
 	}
 	if result.Error == "" {
 		t.Fatal("expected unresolved context error")
+	}
+}
+
+func TestResolveMachineNetworkContextActivityReturnsSuccessFalseWhenSiteCannotBeResolved(t *testing.T) {
+	client := restClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/org/test/nico/machine/machine-1":
+			writeJSON(t, w, &Machine{
+				ID:       "machine-1",
+				TenantID: "tenant-1",
+				Instance: &Instance{ID: "instance-1", VPCID: "tenant-vpc"},
+			})
+		case "/v2/org/test/nico/vpc/tenant-vpc":
+			writeJSON(t, w, &VPC{ID: "tenant-vpc", TenantID: "tenant-1"})
+		default:
+			t.Errorf("unexpected path = %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	activities := &activities{halls: []dataHallEntry{{cluster: "dh1", client: client}}}
+
+	result := executeResolveMachineNetworkContextActivity(t, activities, ResolveMachineNetworkContextArgs{DataHall: "dh1", MachineID: "machine-1"})
+	if result.Success {
+		t.Fatalf("Success = true, want false")
+	}
+	if !strings.Contains(result.Error, "does not have a resolvable site_id") {
+		t.Fatalf("Error = %q, want unresolved site_id error", result.Error)
 	}
 }
 
