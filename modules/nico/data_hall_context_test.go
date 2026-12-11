@@ -154,7 +154,7 @@ func TestAgentDataHallContexts(t *testing.T) {
 		DataHalls: []DataHallConfig{
 			{Cluster: "rest-agent", AgentRESTURL: "https://agent.example.test", AgentTLSServerName: "agent.example.test"},
 			{Cluster: "grpc-agent", AgentGRPCAddr: "agent.example.test:9443", AgentTLSServerName: "agent.example.test"},
-			{Cluster: "call-home", AgentCallHome: true, SiteID: "site-c"},
+			{Cluster: "call-home", AgentCallHome: true},
 		},
 	}
 	mod, err := NewModule(&cfg, workertest.NewRecordingWorker(), WithCallHomeBindingsOnly())

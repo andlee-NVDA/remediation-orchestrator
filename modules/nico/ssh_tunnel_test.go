@@ -86,7 +86,7 @@ func TestDialAgentTunnelRouting(t *testing.T) {
 		}
 	})
 
-	t.Run("the key carries the hall's site and the context's tenant", func(t *testing.T) {
+	t.Run("the key carries the hall's cluster and the context's tenant", func(t *testing.T) {
 		tenantUUID := uuid.New()
 		client, server := net.Pipe()
 		t.Cleanup(func() { client.Close(); server.Close() })
@@ -101,8 +101,8 @@ func TestDialAgentTunnelRouting(t *testing.T) {
 			t.Fatalf("dialAgentTunnel() error = %v", err)
 		}
 		defer conn.Close()
-		if dispatcher.tunnelKey != (callhome.SessionKey{TenantUUID: tenantUUID, SiteID: "site-agent"}) {
-			t.Errorf("session key = %+v, want tenant %s site site-agent", dispatcher.tunnelKey, tenantUUID)
+		if dispatcher.tunnelKey != (callhome.SessionKey{TenantUUID: tenantUUID, SiteID: "dh-agent"}) {
+			t.Errorf("session key = %+v, want tenant %s cluster dh-agent", dispatcher.tunnelKey, tenantUUID)
 		}
 		if dispatcher.tunnelTarget != "node:22" {
 			t.Errorf("tunnel target = %q, want node:22", dispatcher.tunnelTarget)

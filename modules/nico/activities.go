@@ -179,7 +179,7 @@ func newActivities(cfg *ModuleConfig, dispatchers ...CallHomeDispatcher) (*activ
 			if dh.AgentCallHome {
 				restClient.callHome = &callHomeRESTClient{
 					dispatcher:     callHomeDispatcher,
-					siteID:         dh.SiteID,
+					cluster:        dh.Cluster,
 					requestTimeout: cfg.requestTimeout(),
 				}
 			}
@@ -188,7 +188,7 @@ func newActivities(cfg *ModuleConfig, dispatchers ...CallHomeDispatcher) (*activ
 		var admin *adminClient
 		if dh.grpcEnabled() {
 			if dh.AgentCallHome {
-				admin = newCallHomeAdminClient(callHomeDispatcher, dh.SiteID)
+				admin = newCallHomeAdminClient(callHomeDispatcher, dh.Cluster)
 			} else {
 				admin = newAdminClient(cfg.resolveGRPCConfig(dh))
 			}

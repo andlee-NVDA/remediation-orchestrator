@@ -357,9 +357,6 @@ func (c ModuleConfig) validateDataHall(idx int, dh DataHallConfig) error {
 		}
 	}
 	if dh.AgentCallHome {
-		if dh.SiteID == "" {
-			return fmt.Errorf("%s: site_id is required for Agent call-home", prefix)
-		}
 		if dh.RESTBaseURL != "" || dh.AgentRESTURL != "" || dh.AgentGRPCAddr != "" || dh.AdminGRPCAddr != "" {
 			return fmt.Errorf("%s: Agent call-home cannot be combined with direct or Agent ingress endpoints", prefix)
 		}
