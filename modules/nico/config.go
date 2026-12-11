@@ -307,9 +307,8 @@ func (c ModuleConfig) Validate() error {
 
 // validateScreeningHalls refuses a screening image the reconciler could not
 // register everywhere: the definition carries the CA public key read from the
-// Vault SSH table, it is created over REST, and the site is what lets
-// screeningHallClusterNames tell two entries for one hall apart, so a deployment missing
-// any of the three would fail on every run instead of at load.
+// Vault SSH table and is created over REST, so a deployment missing either
+// would fail on every run instead of at load.
 func (c ModuleConfig) validateScreeningHalls() error {
 	if !c.ScreeningImage.configured() {
 		return nil
@@ -321,26 +320,15 @@ func (c ModuleConfig) validateScreeningHalls() error {
 		if !dh.restEnabled() {
 			return fmt.Errorf("data_halls[%d]: screening_image requires NICo REST", i)
 		}
-		if dh.SiteID == "" {
-			return fmt.Errorf("data_halls[%d].site_id is required when screening_image is configured", i)
-		}
 	}
 	return nil
 }
 
-// screeningHallClusterNames picks one cluster name per site. Several data hall entries may
-// reach the same site over different routes, and that site's NICo holds the
-// definition, so a second entry would only race the first to a conflict.
-// Config order decides which entry does the work, and Validate has already
-// required a site on every entry.
+// screeningHallClusterNames returns every configured data hall cluster name in
+// configuration order.
 func (c ModuleConfig) screeningHallClusterNames() []string {
 	halls := make([]string, 0, len(c.DataHalls))
-	seenSites := make(map[string]bool, len(c.DataHalls))
 	for _, dh := range c.DataHalls {
-		if seenSites[dh.SiteID] {
-			continue
-		}
-		seenSites[dh.SiteID] = true
 		halls = append(halls, dh.Cluster)
 	}
 	return halls
