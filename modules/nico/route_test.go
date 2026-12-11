@@ -248,10 +248,6 @@ func routedOperations() []routedOperation {
 			_, err := executeTestActivity(t, a.ListVPCsActivity, ListVPCsArgs{DataHall: dataHall, SiteID: siteID})
 			return err
 		}},
-		{name: "list_instances", requests: 1, run: func(t *testing.T, a *activities, dataHall, _ string) error {
-			_, err := executeTestActivity(t, a.listInstancesActivity, ListInstancesArgs{DataHall: dataHall})
-			return err
-		}},
 		{name: "delete_vpc_peering", requests: 1, run: func(t *testing.T, a *activities, dataHall, _ string) error {
 			_, err := executeTestActivity(t, a.DeleteVPCPeeringActivity, DeleteVPCPeeringArgs{DataHall: dataHall, PeeringID: "peering-1"})
 			return err
@@ -594,8 +590,8 @@ func TestEveryNICoBindingLeadsWithRequiredDataHall(t *testing.T) {
 			t.Fatalf("%s closure = %s, want (workflow.Context, dataHall string, ...)", name, closure)
 		}
 	}
-	if routed != 69 {
-		t.Fatalf("routed bindings = %d, want 69", routed)
+	if routed != 68 {
+		t.Fatalf("routed bindings = %d, want 68", routed)
 	}
 }
 

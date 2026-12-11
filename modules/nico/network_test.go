@@ -1262,7 +1262,6 @@ func TestModuleExportsFunctions(t *testing.T) {
 		"set_repair_outcome_labels",
 		"release_repair_instance",
 		"get_instance",
-		"list_instances",
 		"get_subnet",
 		"get_vpc",
 		"create_vpc",
