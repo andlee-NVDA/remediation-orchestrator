@@ -45,9 +45,8 @@ func newRuntime(cfg *ModuleConfig, sc signalstore.Client, logger *slog.Logger) *
 	return &Runtime{cfg: cfg, sc: sc, logger: logger}
 }
 
-// brokerSessionURL identifies a broker without persisting URL userinfo in
-// activity results, heartbeats or the next workflow run's input.
-func brokerSessionURL(raw string) (string, error) {
+// brokerDiagnosticURL removes credentials and URL parameters from log and error context.
+func brokerDiagnosticURL(raw string) (string, error) {
 	address := raw
 	if strings.HasPrefix(address, ":") {
 		address = "127.0.0.1" + address
@@ -60,6 +59,10 @@ func brokerSessionURL(raw string) (string, error) {
 		return "", errors.New("invalid MQTT broker URL")
 	}
 	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
 	return parsed.String(), nil
 }
 
@@ -78,15 +81,14 @@ func (r *Runtime) collect(ctx context.Context, previous collectorState) (collect
 			return collectorState{}, fmt.Errorf("restore MQTT broker subscriptions: %w", restoreErr)
 		}
 	}
-	brokerURL, err := brokerSessionURL(cfg.BrokerURL)
+	brokerURL, err := brokerDiagnosticURL(cfg.BrokerURL)
 	if err != nil {
 		return collectorState{}, err
 	}
-	previous.BrokerURL, _ = brokerSessionURL(previous.BrokerURL)
 
 	getCheckpointState := func() collectorState {
 		if registry := connected.Load(); registry != nil {
-			return collectorState{BrokerURL: brokerURL, ClientID: cfg.MQTTClientID, Topics: registry.brokerTopicsSnapshot()}
+			return collectorState{Topics: registry.brokerTopicsSnapshot()}
 		}
 		return previous
 	}
@@ -144,12 +146,7 @@ func (r *Runtime) collect(ctx context.Context, previous collectorState) (collect
 		mqttClient.Disconnect(disconnectQuiesceMillis)
 	}()
 	registry.setClient(mqttClient)
-	var previousTopics []string
-	sameSession := previous.BrokerURL == brokerURL && previous.ClientID == cfg.MQTTClientID
-	if sameSession {
-		previousTopics = previous.Topics
-	}
-	err = registry.reconcileBrokerSession(ctx, previousTopics, sessionPresent)
+	err = registry.reconcileBrokerSession(ctx, previous.Topics, sessionPresent)
 	connected.Store(registry)
 	if err != nil {
 		return collectorState{}, err
@@ -227,7 +224,7 @@ func newCollectorCallbacks(ctx context.Context, registry *topicRegistry) (pahomq
 }
 
 func connectBroker(cfg *ModuleConfig, defaultHandler pahomqtt.MessageHandler, lost chan<- error, logger *slog.Logger) (pahomqtt.Client, bool, error) {
-	brokerURL, err := brokerSessionURL(cfg.BrokerURL)
+	brokerURL, err := brokerDiagnosticURL(cfg.BrokerURL)
 	if err != nil {
 		return nil, false, err
 	}

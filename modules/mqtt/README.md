@@ -259,22 +259,27 @@ admission but before ACK can duplicate an accepted message; the forwarder does
 not deduplicate it. Activating a different tenant
 config version restarts an unpinned collector, even when MQTT settings are
 unchanged. QoS 0 messages published during that gap may be lost. The collector
-keeps prior subscription cleanup hints when the broker endpoint and client ID
-match, even if URL credentials change. The broker reports whether the session
-resumed on connect; messages queued in an old session do not transfer to a
-different one. The ordered callback waits for bounded admission and
-machine-state starts, so a burst can delay PINGRESP and SUBACK past the client's
+carries topic-filter cleanup hints across activity attempts and config changes.
+When the broker reports a resumed session, it unsubscribes hints no longer
+wanted and subscribes current filters; a fresh session ignores old hints.
+Session Present does not establish which broker supplied the hints. A tenant
+must exclusively own its client ID and permit the configured broker to see
+old topic filters in an UNSUBSCRIBE, even after a broker change. Messages queued
+in an old session do not transfer to a different one. The ordered callback
+waits for bounded admission and machine-state starts, so a burst can delay
+PINGRESP and SUBACK past the client's
 ten-second ping or subscribe timeout, ending the collector attempt and
 redelivering unacknowledged QoS 1 messages; impact is unmeasured.
 
 The collector logs admitted recipient counts; the forwarder logs each
 recipient's identity and outcome. MQTT delivery logs use payload byte counts
 rather than payload bodies. Accepted payloads and recipient identities persist
-in Temporal history and checkpoints. The collector uses URL credentials to
-connect but omits URL userinfo from new checkpoint identities and connection
-errors. This does not scrub older recorded histories. Topics, identifiers and
-other errors may still contain sensitive data; restrict log and namespace
-access and retention accordingly. For diagnosis, check the
+in Temporal history and checkpoints. Collector checkpoints carry topic filters
+only. The collector uses the configured URL to connect; the connection log
+and error prefix use a diagnostic URL without userinfo, query or fragment.
+This does not scrub older recorded histories. Topics, identifiers and other
+errors may still contain sensitive data; restrict log and namespace access and
+retention accordingly. For diagnosis, check the
 `schedule_mqtt_ensure_connected` schedule, the `mqtt/collect` workflow and the
 `skipping invalid stored MQTT filter` or `MQTT subscription rejected by broker`
 warnings. The `maestro_mqtt_consumer_health_checks_total` counter records

@@ -4,9 +4,11 @@
 package mqtt
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -67,13 +69,14 @@ func startCollectorBroker(t *testing.T, hooks ...broker.Hook) string {
 
 type collectorBrokerHook struct {
 	broker.HookBase
-	subscribed chan struct{}
-	acked      chan struct{}
+	subscribed   chan struct{}
+	unsubscribed chan string
+	acked        chan struct{}
 }
 
 func (*collectorBrokerHook) ID() string { return "collector-test" }
 func (*collectorBrokerHook) Provides(b byte) bool {
-	return b == broker.OnSubscribed || b == broker.OnQosComplete
+	return b == broker.OnSubscribed || b == broker.OnUnsubscribed || b == broker.OnQosComplete
 }
 
 func (h *collectorBrokerHook) OnSubscribed(cl *broker.Client, _ packets.Packet, _ []byte) {
@@ -82,6 +85,12 @@ func (h *collectorBrokerHook) OnSubscribed(cl *broker.Client, _ packets.Packet, 
 		case h.subscribed <- struct{}{}:
 		default:
 		}
+	}
+}
+
+func (h *collectorBrokerHook) OnUnsubscribed(cl *broker.Client, pk packets.Packet) {
+	if cl.ID == "maestro-mqtt" && len(pk.Filters) == 1 {
+		h.unsubscribed <- pk.Filters[0].Filter
 	}
 }
 
@@ -95,7 +104,7 @@ func (h *collectorBrokerHook) OnQosComplete(cl *broker.Client, _ packets.Packet)
 }
 
 func TestCollectorActivityBrokerAdmissionAndRedelivery(t *testing.T) {
-	hook := &collectorBrokerHook{subscribed: make(chan struct{}, 4), acked: make(chan struct{}, 4)}
+	hook := &collectorBrokerHook{subscribed: make(chan struct{}, 4), unsubscribed: make(chan string, 4), acked: make(chan struct{}, 4)}
 	address := startCollectorBroker(t, hook)
 
 	publisher := paho.NewClient(paho.NewClientOptions().AddBroker(address).SetClientID("publisher").SetAutoReconnect(false))
@@ -215,12 +224,17 @@ func TestCollectorActivityBrokerAdmissionAndRedelivery(t *testing.T) {
 	}
 
 	drainSubscriptions()
-	first, stopFirst := start(collectorState{})
+	first, stopFirst := start(collectorState{Topics: []string{"stale/only"}})
 	defer stopFirst()
 	awaitSubscription(first, "first subscription")
 	publish("delivered")
 	awaitAdmission(first, "delivered")
 	await(hook.acked, "broker PUBACK after admission")
+	select {
+	case topic := <-hook.unsubscribed:
+		t.Fatalf("fresh session unsubscribed stale hint %q", topic)
+	default:
+	}
 	changeConfig.Store(true)
 	firstResult := waitOutcome(first)
 	if firstResult.err != nil || len(firstResult.state.Topics) != 1 || firstResult.state.Topics[0] != "sensors/temp" {
@@ -316,7 +330,7 @@ func TestCollectorReconciliationHeartbeatsHints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := collectorState{BrokerURL: address, ClientID: "maestro-mqtt", Topics: []string{"a/old", "b/healthy", "z/failing"}}
+	want := collectorState{Topics: []string{"a/old", "b/healthy", "z/failing"}}
 	run := func(label string, store *mockSignalstoreClient, previous collectorState) {
 		t.Helper()
 		module := &Module{runtime: newRuntime(&ModuleConfig{BrokerURL: address}, store, slogt.New(t)), consumerHealthChecks: counter}
@@ -337,13 +351,13 @@ func TestCollectorReconciliationHeartbeatsHints(t *testing.T) {
 			t.Fatalf("failed reconciliation: error=%v checkpoints=%v", err, states)
 		}
 		got := states[len(states)-1]
-		if got.BrokerURL != want.BrokerURL || got.ClientID != want.ClientID || !slices.Equal(got.Topics, want.Topics) {
+		if !slices.Equal(got.Topics, want.Topics) {
 			t.Fatalf("%s partial checkpoint = %+v, want %+v", label, got, want)
 		}
 	}
 
-	run("initial", sc, collectorState{BrokerURL: address, ClientID: "maestro-mqtt", Topics: []string{"a/old"}})
-	run("changed session", sc, collectorState{BrokerURL: "tcp://old-broker:1883", ClientID: "old-client", Topics: []string{"old/only"}})
+	run("initial", sc, collectorState{Topics: []string{"a/old"}})
+	run("obsolete hint", sc, collectorState{Topics: []string{"old/only"}})
 
 	var reads atomic.Int32
 	periodicStore := &mockSignalstoreClient{}
@@ -356,7 +370,7 @@ func TestCollectorReconciliationHeartbeatsHints(t *testing.T) {
 			periodicStore.signals = append(periodicStore.signals, newHealthy, newUncertain)
 		}
 	}
-	run("periodic", periodicStore, collectorState{BrokerURL: address, ClientID: "maestro-mqtt", Topics: []string{"a/old"}})
+	run("periodic", periodicStore, collectorState{Topics: []string{"a/old"}})
 	if reads.Load() < 2 {
 		t.Fatalf("periodic reconciliation ran after only %d discovery reads", reads.Load())
 	}
@@ -399,22 +413,28 @@ func TestCollectorCredentialFreeStateAndBrokerAuthentication(t *testing.T) {
 	}
 	primer.Disconnect(0)
 	<-hook.seen
-	brokerURL := strings.Replace(address, "tcp://", "tcp://"+user+":"+password+"@", 1)
+	brokerURL := strings.Replace(address, "tcp://", "tcp://"+user+":"+password+"@", 1) + "?token=querySentinel#fragmentSentinel"
 	counter, err := otel.GetMeterProvider().Meter("mqtt-credential-test").Int64Counter("mqtt_credential_test_completions")
 	if err != nil {
 		t.Fatal(err)
 	}
-	module := &Module{runtime: newRuntime(&ModuleConfig{BrokerURL: brokerURL}, &mockSignalstoreClient{}, slogt.New(t)), consumerHealthChecks: counter}
+	var logs bytes.Buffer
+	module := &Module{runtime: newRuntime(&ModuleConfig{BrokerURL: brokerURL}, &mockSignalstoreClient{}, slog.New(slog.NewJSONHandler(&logs, nil))), consumerHealthChecks: counter}
 	ctx := tenant.WithConfigRefChangeProbe(temporalutil.WithClient(context.Background(), &mockTemporalClient{}), func(context.Context) (bool, error) { return true, nil })
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestActivityEnvironment()
 	env.SetTestTimeout(subscriptionRefreshInterval + 5*time.Second)
 	env.SetWorkerOptions(sdkworker.Options{BackgroundActivityContext: ctx})
 	env.RegisterActivity(module.collectActivity)
-	env.SetHeartbeatDetails(collectorState{BrokerURL: "tcp://oldUser:oldPassword@" + strings.TrimPrefix(address, "tcp://"), ClientID: "maestro-mqtt", Topics: []string{"a/old"}})
-	var states []collectorState
+	// An earlier activity may have recorded URL credentials in its heartbeat.
+	env.SetHeartbeatDetails(struct {
+		BrokerURL string
+		ClientID  string
+		Topics    []string
+	}{"tcp://oldUser:oldPassword@" + strings.TrimPrefix(address, "tcp://"), "maestro-mqtt", []string{"a/old"}})
+	var states []map[string]json.RawMessage
 	env.SetOnActivityHeartbeatListener(func(_ *activity.Info, details converter.EncodedValues) {
-		var state collectorState
+		var state map[string]json.RawMessage
 		if decodeErr := details.Get(&state); decodeErr != nil {
 			t.Error(decodeErr)
 		}
@@ -424,7 +444,7 @@ func TestCollectorCredentialFreeStateAndBrokerAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state collectorState
+	var state map[string]json.RawMessage
 	if decodeErr := result.Get(&state); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
@@ -445,12 +465,21 @@ func TestCollectorCredentialFreeStateAndBrokerAuthentication(t *testing.T) {
 			t.Fatalf("resumed-session cleanup filter = %q, want a/old", got)
 		}
 	default:
-		t.Fatal("credentials-only change discarded the previous session hint")
+		t.Fatal("resumed session discarded the previous cleanup hint")
 	}
 	for _, item := range append(states, state) {
-		if item.BrokerURL != address || strings.Contains(fmt.Sprint(item), "Sentinel") || strings.Contains(fmt.Sprint(item), "oldPassword") || strings.Contains(fmt.Sprint(item), "oldUser") {
-			t.Fatalf("collector persisted credential-bearing state: %+v", item)
+		var topics []string
+		if len(item) != 1 || item["Topics"] == nil || json.Unmarshal(item["Topics"], &topics) != nil || len(topics) != 0 {
+			t.Fatalf("collector persisted more than the confirmed-empty topic hints: %v", item)
 		}
+	}
+	for _, secret := range []string{user, password, "querySentinel", "fragmentSentinel"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Fatalf("connection log exposed URL secret %q", secret)
+		}
+	}
+	if !strings.Contains(logs.String(), `"broker_url":"`+address+`"`) {
+		t.Fatalf("connection log lost safe broker context: %s", logs.String())
 	}
 }
 
@@ -548,17 +577,32 @@ func TestCollectorConnectsToPathOnlyUnixBroker(t *testing.T) {
 	mqttClient.Disconnect(0)
 }
 
+func TestBrokerDiagnosticURL(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"tcp://user:pass@broker:1883/path?token=secret#fragment", "tcp://broker:1883/path"},
+		{"unix:///tmp/mqtt.sock?token=secret#fragment", "unix:///tmp/mqtt.sock"},
+		{":1883", "tcp://127.0.0.1:1883"},
+	} {
+		got, err := brokerDiagnosticURL(tc.raw)
+		if err != nil || got != tc.want {
+			t.Fatalf("brokerDiagnosticURL(%q) = %q, %v; want %q", tc.raw, got, err, tc.want)
+		}
+	}
+}
+
 func TestCollectorConnectionErrorsHideURLCredentials(t *testing.T) {
 	for i, brokerURL := range []string{
-		"tcp://userSentinel:passwordSentinel@127.0.0.1:1",
+		"tcp://userSentinel:passwordSentinel@127.0.0.1:1?token=querySentinel#fragmentSentinel",
 		"tcp://userSentinel:passwordSentinel%@127.0.0.1:1",
 	} {
 		_, _, err := connectBroker(&ModuleConfig{BrokerURL: brokerURL, MQTTClientID: "maestro-mqtt"}, nil, make(chan error, 1), slogt.New(t))
 		if err == nil {
 			t.Fatal("invalid or unreachable broker connected")
 		}
-		if strings.Contains(err.Error(), "userSentinel") || strings.Contains(err.Error(), "passwordSentinel") {
-			t.Fatalf("connection error exposed credentials: %v", err)
+		for _, secret := range []string{"userSentinel", "passwordSentinel", "querySentinel", "fragmentSentinel"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("connection error exposed URL secret: %v", err)
+			}
 		}
 		if i == 0 {
 			var dialErr *net.OpError
@@ -576,13 +620,16 @@ func TestCollectorActivityPreservesCheckpointBeforeSessionReconcile(t *testing.T
 	}
 	for _, tc := range []struct {
 		name     string
-		previous collectorState
-		wantURL  string
+		previous any
+		want     []string
 	}{
-		{name: "matching session", previous: collectorState{BrokerURL: "tcp://test:1883", ClientID: "maestro-mqtt", Topics: []string{"obsolete/filter"}}},
-		{name: "different client", previous: collectorState{BrokerURL: "tcp://test:1883", ClientID: "another-client", Topics: []string{"obsolete/filter"}}},
-		{name: "legacy checkpoint with URL credentials", previous: collectorState{BrokerURL: "tcp://oldUser:oldPassword@test:1883", ClientID: "maestro-mqtt", Topics: []string{"obsolete/filter"}}, wantURL: "tcp://test:1883"},
-		{name: "fresh activity"},
+		{name: "topic-only checkpoint", previous: collectorState{Topics: []string{"obsolete/filter"}}, want: []string{"obsolete/filter"}},
+		{name: "legacy checkpoint with URL credentials", previous: struct {
+			BrokerURL string
+			ClientID  string
+			Topics    []string
+		}{"tcp://oldUser:oldPassword@test:1883", "maestro-mqtt", []string{"obsolete/filter"}}, want: []string{"obsolete/filter"}},
+		{name: "fresh activity", previous: collectorState{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			heartbeat := make(chan struct{}, 1)
@@ -602,9 +649,9 @@ func TestCollectorActivityPreservesCheckpointBeforeSessionReconcile(t *testing.T
 			env.SetWorkerOptions(sdkworker.Options{BackgroundActivityContext: temporalutil.WithClient(context.Background(), &mockTemporalClient{})})
 			env.RegisterActivity(m.collectActivity)
 			env.SetHeartbeatDetails(tc.previous)
-			var checkpoints []collectorState
+			var checkpoints []map[string]json.RawMessage
 			env.SetOnActivityHeartbeatListener(func(_ *activity.Info, details converter.EncodedValues) {
-				var state collectorState
+				var state map[string]json.RawMessage
 				if err := details.Get(&state); err != nil {
 					t.Errorf("decode heartbeat: %v", err)
 				}
@@ -620,12 +667,10 @@ func TestCollectorActivityPreservesCheckpointBeforeSessionReconcile(t *testing.T
 			if len(checkpoints) == 0 {
 				t.Fatal("no heartbeat before discovery failed")
 			}
-			want := tc.previous
-			if tc.wantURL != "" {
-				want.BrokerURL = tc.wantURL
-			}
-			if got := checkpoints[len(checkpoints)-1]; got.BrokerURL != want.BrokerURL || got.ClientID != want.ClientID || !slices.Equal(got.Topics, want.Topics) {
-				t.Fatalf("pre-connect checkpoint = %+v, want sanitized restored %+v", got, want)
+			got := checkpoints[len(checkpoints)-1]
+			var topics []string
+			if len(got) != 1 || got["Topics"] == nil || json.Unmarshal(got["Topics"], &topics) != nil || !slices.Equal(topics, tc.want) {
+				t.Fatalf("pre-connect checkpoint = %+v, want topic filters %v only", got, tc.want)
 			}
 		})
 	}

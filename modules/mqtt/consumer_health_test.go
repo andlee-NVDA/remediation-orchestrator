@@ -53,8 +53,8 @@ func TestConsumerHealthReportsCollectionOutcomes(t *testing.T) {
 	if err := result.Get(&state); err != nil {
 		t.Fatal(err)
 	}
-	if state.BrokerURL != brokerURL || state.ClientID != "maestro-mqtt" {
-		t.Fatalf("config-change checkpoint = %+v", state)
+	if len(state.Topics) != 0 {
+		t.Fatalf("config-change checkpoint = %+v, want no topic hints", state)
 	}
 
 	var metrics metricdata.ResourceMetrics

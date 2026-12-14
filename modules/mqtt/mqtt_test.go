@@ -5,6 +5,7 @@ package mqtt
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -324,6 +325,23 @@ func TestCollectorScheduleRecreationKeepsOneTenantOwner(t *testing.T) {
 	successor := waitCollection("alpha")
 	if first.workflowID != successor.workflowID || first.runID == successor.runID || len(successor.previous.Topics) != 1 || successor.previous.Topics[0] != "checkpoint" {
 		t.Fatalf("collector Continue-As-New state: first=%+v successor=%+v", first, successor)
+	}
+	history := tc.GetWorkflowHistory(ctx, successor.workflowID, successor.runID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	started, err := history.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := started.GetWorkflowExecutionStartedEventAttributes().GetInput().GetPayloads()
+	if len(input) != 1 {
+		t.Fatalf("collector Continue-As-New inputs = %d, want one topic-only checkpoint", len(input))
+	}
+	var checkpoint map[string]json.RawMessage
+	if decodeErr := json.Unmarshal(input[0].GetData(), &checkpoint); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	var topics []string
+	if len(checkpoint) != 1 || checkpoint["Topics"] == nil || json.Unmarshal(checkpoint["Topics"], &topics) != nil || !slices.Equal(topics, []string{"checkpoint"}) {
+		t.Fatalf("collector Continue-As-New input = %v, want topic filters only", checkpoint)
 	}
 	firstRun, err := tc.DescribeWorkflowExecution(ctx, first.workflowID, first.runID)
 	if err != nil {

@@ -22,9 +22,7 @@ const (
 )
 
 type collectorState struct {
-	BrokerURL string
-	ClientID  string
-	Topics    []string
+	Topics []string
 }
 
 // The cleanup command remains executable for older workflows that can run
