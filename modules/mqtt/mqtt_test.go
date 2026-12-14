@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -475,11 +476,12 @@ mqtt.on_machine_state("plain_cause", wf, failure_cause = "noerror")
 	mqttClient := newMockMQTTClient()
 	r := newTestRegistry(t, mqttClient, &mockTemporalClient{}, nil)
 	var starts []string
-	r.configureMachineStateStarter("task-queue", func(_ context.Context, req core.WorkflowExecutionRequest) (client.WorkflowRun, error) {
+	r.taskQueue = "task-queue"
+	r.executeWorkflow = func(_ context.Context, req core.WorkflowExecutionRequest) (client.WorkflowRun, error) {
 		starts = append(starts, req.WorkflowID)
 		return nil, nil
-	})
-	if err := r.refreshMachineStateEntrypoints(t.Context(), []*scriptrt.Entrypoint{entrypoint, filtered, plain}); err != nil {
+	}
+	if err := refreshTestMachineStateEntrypoints(t, r, []*scriptrt.Entrypoint{entrypoint, filtered, plain}); err != nil {
 		t.Fatalf("refreshMachineStateEntrypoints(): %v", err)
 	}
 

@@ -154,6 +154,7 @@ func (r *Runtime) collect(ctx context.Context, previous collectorState) (collect
 	if err != nil {
 		return collectorState{}, err
 	}
+	registry.logger.Info("connected to MQTT broker", "broker_url", brokerURL)
 
 	// Start the subscription refresh loop.
 	ticker := time.NewTicker(subscriptionRefreshInterval)
@@ -187,7 +188,6 @@ func (r *Runtime) collect(ctx context.Context, previous collectorState) (collect
 			}
 		}
 	}
-
 }
 
 // newCollectorCallbacks keeps callback admission and reconnect decisions with

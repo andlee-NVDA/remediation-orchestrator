@@ -31,8 +31,8 @@ type ModuleConfig struct {
 	// ssl://broker:8883. An ssl:// or tls:// address connects over TLS.
 	BrokerURL string `toml:"broker_url" json:"broker_url" form:"required"`
 
-	// MQTTClientID is the exact broker session ID when set. An unset ID
-	// derives a tenant-unique default.
+	// MQTTClientID identifies the broker session. When empty, the connection uses
+	// maestro-mqtt for the default tenant or maestro-mqtt-<UUID> for other tenants.
 	MQTTClientID string `toml:"mqtt_client_id" json:"mqtt_client_id"`
 
 	// AuthMethod controls broker authentication. Supported values are "none"
@@ -55,9 +55,9 @@ type ModuleConfig struct {
 	ClientSecretPath string `toml:"client_secret_path" json:"client_secret_path"`
 
 	// RootCAPath is the path to the CA bundle that signs the broker's
-	// certificate. Required for TLS brokers. The file is read when the client
-	// is built, and automatic reconnects reuse it, so a rotated CA needs a
-	// restart.
+	// certificate. Required for TLS brokers. The file is read for each collector
+	// connection; a later activity attempt uses a rotated CA, while an existing
+	// connection keeps its current trust roots.
 	RootCAPath string `toml:"root_ca_path" json:"root_ca_path"`
 }
 
