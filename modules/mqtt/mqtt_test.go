@@ -335,12 +335,12 @@ func TestCollectorScheduleRecreationKeepsOneTenantOwner(t *testing.T) {
 	if len(input) != 1 {
 		t.Fatalf("collector Continue-As-New inputs = %d, want one topic-only checkpoint", len(input))
 	}
-	var checkpoint map[string]json.RawMessage
+	var checkpoint map[string][]string
 	if decodeErr := json.Unmarshal(input[0].GetData(), &checkpoint); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
-	var topics []string
-	if len(checkpoint) != 1 || checkpoint["Topics"] == nil || json.Unmarshal(checkpoint["Topics"], &topics) != nil || !slices.Equal(topics, []string{"checkpoint"}) {
+	topics, ok := checkpoint["Topics"]
+	if len(checkpoint) != 1 || !ok || !slices.Equal(topics, []string{"checkpoint"}) {
 		t.Fatalf("collector Continue-As-New input = %v, want topic filters only", checkpoint)
 	}
 	firstRun, err := tc.DescribeWorkflowExecution(ctx, first.workflowID, first.runID)

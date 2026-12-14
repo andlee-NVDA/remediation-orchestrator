@@ -1014,8 +1014,11 @@ func TestRegistryFreshBrokerSessionSubscribesAll(t *testing.T) {
 
 	mqttClient.subscriptions = make(map[string]pahomqtt.MessageHandler)
 
-	if err := r.reconcileBrokerSession(t.Context(), []string{"/sensors/temp", "/devices/status"}, false); err != nil {
+	if err := r.reconcileBrokerSession(t.Context(), []string{"/sensors/temp", "/devices/status", "/obsolete"}, false); err != nil {
 		t.Fatal(err)
+	}
+	if got := mqttClient.unsubscribedTopics(); len(got) != 0 {
+		t.Fatalf("fresh session unsubscribed stale hint: %v", got)
 	}
 
 	topics := mqttClient.subscribedTopics()
