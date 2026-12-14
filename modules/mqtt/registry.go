@@ -44,9 +44,6 @@ const (
 var machineStateDispatchRetryDelays = [...]time.Duration{200 * time.Millisecond, 500 * time.Millisecond}
 
 type topicRegistry struct {
-	callbackMu                   sync.Mutex
-	callbacks                    sync.WaitGroup
-	closing                      bool
 	mu                           sync.RWMutex
 	subs                         map[string][]forwardingRecipient
 	machineStateSubs             map[string]machineStateSubscription
