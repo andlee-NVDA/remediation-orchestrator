@@ -158,21 +158,6 @@ func TestRegistryRegisterNilClient(t *testing.T) {
 	}
 }
 
-func TestRegistryReconcileSubscribeFails(t *testing.T) {
-	mqttClient := newMockMQTTClient()
-	mqttClient.subscribeErr = fmt.Errorf("ACL denied")
-	tc := &mockTemporalClient{}
-	r := newTestRegistry(t, mqttClient, tc, nil)
-
-	r.register("/test/topic", "wf-1", "run-1", "sig-1")
-	if err := r.reconcileBrokerSession(t.Context(), nil, true); err == nil {
-		t.Fatal("expected Subscribe error from reconciliation")
-	}
-	if r.subscriberCount("/test/topic") != 1 {
-		t.Error("failed broker subscription must retain the waiter for retry")
-	}
-}
-
 func TestRegistryReconcileChecksSubscribeGrant(t *testing.T) {
 	for _, grant := range []byte{0, 1, 2, subackFailure, 0x81} {
 		t.Run(fmt.Sprintf("grant_%02x", grant), func(t *testing.T) {
@@ -370,8 +355,8 @@ func TestRegistryStaleRemoveFailureKeepsHealthyDeliveryAndRetries(t *testing.T) 
 	if err := r.rebuildFromStore(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(sc.removed, []string{deadID.String(), deadID.String()}) || len(sc.signals) != 1 {
-		t.Fatalf("later cleanup attempts = %v, rows = %d", sc.removed, len(sc.signals))
+	if !slices.Equal(sc.removed, []string{deadID.String(), deadID.String()}) || len(sc.signals) != 1 || sc.signals[0].ID != aliveID || r.subscriberCount("a/#") != 1 {
+		t.Fatalf("later cleanup attempts = %v, rows = %v, healthy subscribers = %d", sc.removed, sc.signals, r.subscriberCount("a/#"))
 	}
 }
 

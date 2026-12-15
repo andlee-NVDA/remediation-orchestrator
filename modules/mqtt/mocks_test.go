@@ -246,10 +246,11 @@ func (m *mockSignalstoreClient) Get(ctx context.Context, _ ...signalstore.GetOpt
 	if m.onGet != nil {
 		m.onGet(ctx)
 	}
+	signals := slices.Clone(m.signals)
 	if m.getErrFor != nil {
-		return m.signals, m.getErrFor()
+		return signals, m.getErrFor()
 	}
-	return m.signals, m.getErr
+	return signals, m.getErr
 }
 
 func (m *mockSignalstoreClient) Kinds(context.Context, ...signalstore.GetOption) ([]string, error) {

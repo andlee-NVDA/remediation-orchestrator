@@ -67,8 +67,8 @@ The `signalstore` module must be configured. MQTT uses signalstore rows as the
 durable mapping between MQTT topics and Temporal signal channels.
 
 The tenant-creation API accepts MQTT settings in JSON or TOML. Include both
-`mqtt` and `signalstore` in the request. The onboarding wizard does not yet have
-an MQTT settings form.
+`mqtt` and `signalstore` in the request. The onboarding wizard includes an MQTT
+settings form; configure signalstore as well.
 
 For example, with `MAESTRO_ENABLE_ONBOARDING_UI=true`, create a tenant using
 TOML module settings. Set `MAESTRO_URL` to the server URL and `TOKEN` to an access
@@ -264,11 +264,15 @@ When the broker reports a resumed session, it unsubscribes hints no longer
 wanted and subscribes current filters; a fresh session ignores old hints.
 Session Present does not establish which broker supplied the hints. A tenant
 must exclusively own its client ID and permit the configured broker to see
-old topic filters in an UNSUBSCRIBE, even after a broker change. Messages queued
-in an old session do not transfer to a different one. The ordered callback
-waits for bounded admission and machine-state starts, so a burst can delay
-PINGRESP and SUBACK past the client's
-ten-second ping or subscribe timeout, ending the collector attempt and
+old topic filters in an UNSUBSCRIBE, even after a broker change. A switch from
+broker A to B and back can lose A's cleanup hints if B starts a fresh session;
+a new launcher also starts without hints. Obsolete broker subscriptions may
+remain and their messages may be ACKed without a waiter. The collector does
+not clean a broker it is no longer connected to; this risk is accepted.
+Messages queued in an old session do not transfer to a different one. The
+ordered callback waits for bounded admission and machine-state starts, so a
+burst can delay PINGRESP and SUBACK past the client's ten-second ping or
+subscribe timeout, ending the collector attempt and
 redelivering unacknowledged QoS 1 messages; impact is unmeasured.
 
 The collector logs admitted recipient counts; the forwarder logs each
@@ -277,9 +281,12 @@ rather than payload bodies. Accepted payloads and recipient identities persist
 in Temporal history and checkpoints. Collector checkpoints carry topic filters
 only. The collector uses the configured URL to connect; the connection log
 and error prefix use a diagnostic URL without userinfo, query or fragment.
-This does not scrub older recorded histories. Topics, identifiers and other
-errors may still contain sensitive data; restrict log and namespace access and
-retention accordingly. For diagnosis, check the
+If a connect attempt remains pending for thirty seconds, it logs one warning
+and keeps waiting on that attempt; it does not retry or interrupt the connect.
+A stalled proxy handshake may require a worker restart, and config changes
+are not observed until connect returns. This does not scrub older recorded
+histories. Topics, identifiers and other errors may still contain sensitive
+data; restrict log and namespace access and retention accordingly. For diagnosis, check the
 `schedule_mqtt_ensure_connected` schedule, the `mqtt/collect` workflow and the
 `skipping invalid stored MQTT filter` or `MQTT subscription rejected by broker`
 warnings. The `maestro_mqtt_consumer_health_checks_total` counter records

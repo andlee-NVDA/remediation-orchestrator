@@ -282,7 +282,11 @@ func connectBroker(cfg *ModuleConfig, defaultHandler pahomqtt.MessageHandler, lo
 
 	mqttClient := pahomqtt.NewClient(opts)
 	token := mqttClient.Connect()
-	token.Wait()
+	if !token.WaitTimeout(30 * time.Second) {
+		logger.Warn("MQTT broker connection still pending; a worker restart may be needed",
+			"broker_url", brokerURL, "elapsed", 30*time.Second)
+		token.Wait()
+	}
 	if err := token.Error(); err != nil {
 		return nil, false, fmt.Errorf("mqtt connect to %s: %w", brokerURL, err)
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/neilotoole/slogt"
 	"go.opentelemetry.io/otel"
 	"go.temporal.io/sdk/testsuite"
 	sdkworker "go.temporal.io/sdk/worker"
@@ -40,7 +41,9 @@ func readCorrelationLogs(t *testing.T, data []byte) []map[string]any {
 func TestCollectorRegistryLogCorrelation(t *testing.T) {
 	address := startCollectorBroker(t)
 	var output bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logger := slogt.New(t, slogt.Factory(func(w io.Writer) slog.Handler {
+		return slog.NewJSONHandler(io.MultiWriter(w, &output), &slog.HandlerOptions{Level: slog.LevelDebug})
+	}))
 	counter, err := otel.GetMeterProvider().Meter("mqtt-registry-test").Int64Counter("mqtt_registry_test_completions")
 	if err != nil {
 		t.Fatal(err)
