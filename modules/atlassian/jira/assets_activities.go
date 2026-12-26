@@ -17,6 +17,12 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 )
 
+var (
+	assetsFilterActivity = temporalutil.DefineActivity[assetsFilterArgs, assetsFilterResult](ModuleName, ActivityAssetsFilter, temporalutil.DefaultFastTimeout)
+	assetsGetActivity    = temporalutil.DefineActivity[assetsGetArgs, assetsGetResult](ModuleName, ActivityAssetsGet, temporalutil.DefaultFastTimeout)
+	assetsFieldsActivity = temporalutil.DefineActivity[assetsFieldsArgs, assetsFieldsResult](ModuleName, ActivityAssetsFields, temporalutil.DefaultFastTimeout)
+)
+
 const (
 	ActivityAssetsFilter = "assets.filter"
 	ActivityAssetsGet    = "assets.get"
@@ -64,19 +70,19 @@ func newAssetsClient(cfg *ConnectionConfig) (*assets.Client, error) {
 	return client, nil
 }
 
-func registerAssetsActivities(w worker.Worker, configs map[string]*ConnectionConfig) {
+func registerAssetsActivities(w worker.ActivityRegistrar, clients *jiraClientProvider) {
 	getClient := func(connName string) (*assets.Client, error) {
-		cfg, ok := configs[connName]
-		if !ok {
-			return nil, fmt.Errorf("connection %q not found", connName)
+		entry, err := clients.entry(connName)
+		if err != nil {
+			return nil, err
 		}
-		if cfg.URL == "" {
+		if entry.config.URL == "" {
 			return nil, fmt.Errorf("connection %q has no URL configured", connName)
 		}
-		return newAssetsClient(cfg)
+		return newAssetsClient(entry.config)
 	}
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivityAssetsFilter, func(ctx context.Context, args assetsFilterArgs) (*assetsFilterResult, error) {
+	assetsFilterActivity.Register(w, func(ctx context.Context, args assetsFilterArgs) (*assetsFilterResult, error) {
 		client, err := getClient(args.ConnectionName)
 		if err != nil {
 			return nil, err
@@ -95,9 +101,9 @@ func registerAssetsActivities(w worker.Worker, configs map[string]*ConnectionCon
 			})
 		}
 		return result, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivityAssetsGet, func(ctx context.Context, args assetsGetArgs) (*assetsGetResult, error) {
+	assetsGetActivity.Register(w, func(ctx context.Context, args assetsGetArgs) (*assetsGetResult, error) {
 		client, err := getClient(args.ConnectionName)
 		if err != nil {
 			return nil, err
@@ -114,9 +120,9 @@ func registerAssetsActivities(w worker.Worker, configs map[string]*ConnectionCon
 				GlobalID:       o.GlobalID,
 			},
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivityAssetsFields, func(ctx context.Context, args assetsFieldsArgs) (*assetsFieldsResult, error) {
+	assetsFieldsActivity.Register(w, func(ctx context.Context, args assetsFieldsArgs) (*assetsFieldsResult, error) {
 		client, err := getClient(args.ConnectionName)
 		if err != nil {
 			return nil, err
@@ -161,5 +167,5 @@ func registerAssetsActivities(w worker.Worker, configs map[string]*ConnectionCon
 			}
 		}
 		return &assetsFieldsResult{Values: values}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 }

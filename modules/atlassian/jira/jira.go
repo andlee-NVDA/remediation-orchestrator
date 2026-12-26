@@ -6,23 +6,16 @@ package jira
 import (
 	"errors"
 	"fmt"
-	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/ctreminiom/go-atlassian/v2/pkg/infra/models"
-	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/messaging"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/signalstore"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/core"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/entrypointpoller"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/store"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/wfutil"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
 
@@ -52,22 +45,6 @@ const (
 )
 
 const defaultRequestQueryPollingInterval = 5 * time.Minute
-
-type Module struct {
-	store store.Store
-	w     worker.Worker
-	cfg   ModuleConfig
-
-	fileSources []fileSourceRegistration
-
-	requestQueryPoller *entrypointpoller.Poller
-	caseJQLPollerReg   *signalstore.PollerRegistration
-}
-
-type fileSourceRegistration struct {
-	name   string
-	source scriptrt.FileSource
-}
 
 const (
 	CommentVisibilityTypeRole  = "role"
@@ -108,91 +85,9 @@ func (v *CommentVisibility) Attrs() scriptrt.StarDict {
 	}
 }
 
-func New(store store.Store, w worker.Worker, cfg ModuleConfig, signalstoreModule *signalstore.Module, getEntrypoints entrypointpoller.GetEntrypointsFunc, executeWorkflow entrypointpoller.ExecuteWorkflowFunc) (*Module, error) {
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
-
-	clients := newJiraClientProvider(cfg.Connections)
-	var fileSources []fileSourceRegistration
-	for name, connCfg := range cfg.Connections {
-		if connCfg.URL == "" {
-			continue
-		}
-
-		fileSources = append(fileSources, fileSourceRegistration{
-			name: fmt.Sprintf("%s:%s", ModuleName, name),
-			source: jiraFileSource{
-				clients:        clients,
-				connectionName: name,
-			},
-		})
-	}
-
-	registerActivities(w, clients)
-	registerSMActivities(w, cfg.Connections)
-	registerAssetsActivities(w, cfg.Connections)
-
-	mod := &Module{store: store, w: w, cfg: cfg, fileSources: fileSources}
-	mod.requestQueryPoller = entrypointpoller.New(
-		ModuleName,
-		scriptrt.EntrypointTypeOnJiraRequestQuery,
-		mod.startWorkflowWhenFilter,
-		defaultRequestQueryPollingInterval,
-		getEntrypoints,
-		executeWorkflow,
-		w.TaskQueue(),
-	)
-	w.RegisterWorkflow(mod.requestQueryPoller.WorkflowName(), mod.requestQueryPoller.Workflow())
-
-	if signalstoreModule != nil {
-		pollingInterval := defaultRequestQueryPollingInterval
-		if cfg.CaseJQLPollingInterval > 0 {
-			pollingInterval = cfg.CaseJQLPollingInterval
-		}
-		mod.registerWorkItemCaseJQLPoller(w, signalstoreModule, pollingInterval)
-	}
-
-	return mod, nil
-}
-
-func (m *Module) Doc() string {
-	return "Jira module"
-}
-
-func (m *Module) FileSourceSpecs() []scriptrt.FileSourceSpec {
-	specs := make([]scriptrt.FileSourceSpec, 0, len(m.fileSources))
-	for _, fs := range m.fileSources {
-		specs = append(specs, scriptrt.FileSourceSpec{Name: fs.name, Source: fs.source})
-	}
-	return specs
-}
-
-// GetConnectionConfig retrieves a connection config deterministically for use in workflows
-func (m *Module) GetConnectionConfig(ctx workflow.Context, connectionName string) (*ConnectionConfig, error) {
-	var cfg *ConnectionConfig
-	encoded := workflow.SideEffect(ctx, func(ctx workflow.Context) interface{} {
-		return m.cfg.Connections[connectionName]
-	})
-	if err := encoded.Get(&cfg); err != nil {
-		return nil, fmt.Errorf("failed to get connection config from SideEffect: %w", err)
-	}
-	if cfg == nil {
-		return nil, fmt.Errorf("connection %q not found in module config", connectionName)
-	}
-	return cfg, nil
-}
-
-func (m *Module) ScheduleSpecs(taskQueue string) []client.ScheduleOptions {
-	specs := []client.ScheduleOptions{m.requestQueryPoller.ScheduleSpec(taskQueue)}
-	if m.caseJQLPollerReg != nil {
-		specs = append(specs, m.caseJQLPollerReg.ScheduleOptions(taskQueue))
-	}
-	return specs
-}
-
-func (m *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.StarDict {
-	return scriptrt.StarDict{
+var jiraStarlark = scriptrt.StarlarkDef{
+	Doc: "Jira module",
+	Dict: scriptrt.StarDict{
 		"open": scriptrt.MakeStarFn("Open a Jira connection.",
 			[]scriptrt.Param{
 				{Name: "name", Doc: "The name of the connection."},
@@ -200,13 +95,13 @@ func (m *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.StarDi
 			[]scriptrt.Return{
 				{Name: "connection", Doc: "The connection"},
 			},
-			func(t *starlark.Thread, name string) (*Connection, error) {
+			func(s *scriptrt.Session, name string) (*Connection, error) {
 				return &Connection{Name: name, session: s}, nil
 			},
 			scriptrt.AllowDuringValidation(),
 		),
-		"legacy": scriptrt.MakeStarValue("jirasm-compatible interface for standard Jira Cloud/on-prem. DEPRECATED: Use jira.open() for new code.", &LegacyNamespace{session: s}),
-		"sm":     scriptrt.MakeStarValue("Jira Service Management namespace.", &ServiceManagementNamespace{session: s}),
+		"legacy": scriptrt.MakeStarValue("jirasm-compatible interface for standard Jira Cloud/on-prem. DEPRECATED: Use jira.open() for new code.", &LegacyNamespace{}),
+		"sm":     scriptrt.MakeStarValue("Jira Service Management namespace.", &ServiceManagementNamespace{}),
 		"property": scriptrt.MakeStarFn("Create a Jira property revision.",
 			[]scriptrt.Param{
 				{Name: "name", Doc: "The name of the property."},
@@ -304,12 +199,8 @@ func (m *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.StarDi
 			}),
 		"PUBLIC_COMMENT": scriptrt.MakeStarValue("Metadata that declares a Jira Service Management comment to be public.", map[string]any{MetadataKeyJSDPublic: true}),
 		"ATTRIBUTION":    scriptrt.MakeStarValue("Metadata key for a comment attribution block. The value is Jira wiki markup that is prepended to the comment body as an attribution block. If the body already starts with the same attribution, it is not duplicated.", MetadataKeyAttribution),
-		"connections":    scriptrt.MakeStarValue("Sorted names of all configured Jira connections. Pass one to jira.open() to obtain a connection.", slices.Collect(wfutil.DeterministicKeys(m.cfg.Connections))),
-	}
-}
-
-func (m *Module) StarTypes() []scriptrt.StarType {
-	return []scriptrt.StarType{
+	},
+	Types: []scriptrt.StarType{
 		scriptrt.MakeStarType("A Jira connection.", &Connection{}),
 		scriptrt.MakeStarType("Server information for a Jira connection.", &ConnectionInfo{}),
 		scriptrt.MakeStarType("A Jira user returned by connection.find_user(email).", &User{}),
@@ -332,7 +223,7 @@ func (m *Module) StarTypes() []scriptrt.StarType {
 		scriptrt.MakeStarType("A Jira remote-link application grouping. Built via jira.remote_link_application(name, type) and passed to jira.remote_link.", &RemoteLinkApplication{}),
 		scriptrt.MakeStarType("An Atlassian Assets workspace scope. Returned by connection.assets(workspace_id).", &AssetsWorkspace{}),
 		scriptrt.MakeStarType("An Atlassian Assets object. Returned by workspace.objects(aql) and workspace.object(id).", &Asset{}),
-	}
+	},
 }
 
 func Property(name string, value any, options ...messaging.Option) *messaging.Revision {
@@ -447,7 +338,7 @@ type startWorkflowWhenOpts struct {
 	Query          string
 }
 
-func (m *Module) startWorkflowWhenFilter(ctx workflow.Context, args core.EntrypointFilterArgs) (*core.EntrypointFilterResult, error) {
+func startWorkflowWhenFilter(ctx workflow.Context, args core.EntrypointFilterArgs) (*core.EntrypointFilterResult, error) {
 	var results core.EntrypointFilterResult
 	handleEntrypoint := func(entrypoint *scriptrt.Entrypoint) error {
 		opts, err := scriptrt.GetEntrypointOpt[startWorkflowWhenOpts](entrypoint, "opts")
@@ -504,11 +395,7 @@ const workItemCaseJQLSignalKind = "workitem.case_jql"
 // Each condition makes a serial Jira request within a one-minute activity.
 const workItemCaseJQLBatchSize = 50
 
-func (m *Module) registerWorkItemCaseJQLPoller(w worker.Worker, signalstoreModule *signalstore.Module, pollingInterval time.Duration) {
-	m.caseJQLPollerReg = signalstoreModule.RegisterPollerWorkflow(w, ModuleName, workItemCaseJQLSignalKind, m.workItemCaseJQLSignalFilter, pollingInterval, &signalstore.PollerOptions{FilterBatchSize: workItemCaseJQLBatchSize})
-}
-
-func (m *Module) workItemCaseJQLSignalFilter(ctx workflow.Context, args signalstore.SignalFilterArgs) (*signalstore.SignalFilterResult, error) {
+func workItemCaseJQLSignalFilter(ctx workflow.Context, args signalstore.SignalFilterArgs) (*signalstore.SignalFilterResult, error) {
 	if len(args.Signals) == 0 {
 		return &signalstore.SignalFilterResult{}, nil
 	}

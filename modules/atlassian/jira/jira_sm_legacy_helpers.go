@@ -16,7 +16,6 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/atlassian"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/messaging"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
 
@@ -349,11 +348,9 @@ const smStatusHistoryVersion = "jira-sm-legacy-status-history"
 func getStatus(ctx workflow.Context, request *LegacyRequest, filters []string) (string, error) {
 	if request.isServiceManagement && workflow.GetVersion(ctx, smStatusHistoryVersion, workflow.DefaultVersion, 1) != workflow.DefaultVersion {
 		const pageSize = 50
-		executeStatusPage := temporalutil.NewExecuteActivityFunc[smGetCustomerRequestStatusArgs, smGetCustomerRequestStatusResult](
-			ModuleName, ActivitySMGetCustomerRequestStatus, nil, temporalutil.DefaultFastTimeout)
 		var statuses []smStatusHistoryEntry
 		for startAt := 0; ; {
-			result, err := executeStatusPage(ctx, smGetCustomerRequestStatusArgs{
+			result, err := smGetCustomerRequestStatusActivity.Execute(ctx, smGetCustomerRequestStatusArgs{
 				ConnectionName: request.wi.ConnectionName,
 				IssueKeyOrID:   request.wi.Key,
 				StartAt:        startAt,
