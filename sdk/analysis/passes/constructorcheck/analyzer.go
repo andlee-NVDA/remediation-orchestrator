@@ -40,7 +40,7 @@ const modulesPkgPath = "github.com/dsx-ai-factory/remediation-orchestrator/modul
 // registrationFuncs take a module constructor as an argument. The loader calls
 // that constructor after init returns, so without this table the walker would
 // read it as an inert callback.
-var registrationFuncs = map[string]bool{"RegisterConstruct": true, "RegisterFamily": true}
+var registrationFuncs = map[string]bool{"Register": true, "RegisterConstruct": true, "RegisterFamily": true}
 
 // IsRegistrationFunc reports whether name is a modules function that takes a
 // module constructor. Tools that find registrations by name read it, so the
@@ -49,7 +49,7 @@ func IsRegistrationFunc(name string) bool { return registrationFuncs[name] }
 
 var Analyzer = &analysis.Analyzer{
 	Name:      "constructorcheck",
-	Doc:       "reports side effects in module constructors: functions named NewModule, New or init, and functions passed to modules.RegisterConstruct or modules.RegisterFamily",
+	Doc:       "reports side effects in module constructors: functions named NewModule, New or init, and callbacks passed to modules.Register, modules.RegisterConstruct or modules.RegisterFamily",
 	Run:       run,
 	FactTypes: []analysis.Fact{&SideEffectFact{}},
 }
@@ -533,7 +533,19 @@ func collectRegistrations(pass *analysis.Pass, infoMap map[*types.Func]*funcInfo
 			if !ok || callee.Pkg() == nil || callee.Pkg().Path() != modulesPkgPath || !registrationFuncs[callee.Name()] {
 				return true
 			}
-			for _, arg := range call.Args {
+			args := call.Args
+			if callee.Name() == "Register" {
+				spec, ok := ast.Unparen(args[1]).(*ast.CompositeLit)
+				if !ok {
+					regs.opaque = append(regs.opaque, violation{pos: args[1].Pos(), message: "modules.Register requires a Spec literal so its callbacks can be checked"})
+					return true
+				}
+				args = spec.Elts
+			}
+			for _, arg := range args {
+				if field, ok := arg.(*ast.KeyValueExpr); ok {
+					arg = field.Value
+				}
 				if _, isFunc := pass.TypesInfo.TypeOf(arg).Underlying().(*types.Signature); !isFunc {
 					continue
 				}

@@ -427,7 +427,7 @@ func (env *Environment) initialize(clusterID, datacenterID string) error {
 		env.TenantManager,
 		env.Store,
 		env.Runtime,
-		staticModuleLoadResult.Modules,
+		staticModuleLoadResult,
 		env.TenantWorkflowExecutor,
 		maestro.MaterializedViewManager,
 		env.Config.UseDynamicModuleLoading,

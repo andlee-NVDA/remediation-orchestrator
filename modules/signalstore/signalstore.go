@@ -48,7 +48,6 @@ type Module struct {
 	querySignalsFn  temporalutil.ExecuteActivityFunc[querySignalsArgs, querySignalsResult]
 	removeSignalFn  temporalutil.ExecuteActivityFunc[RemoveSignalArgs, RemoveSignalResult]
 	removeSignalsFn temporalutil.ExecuteActivityFunc[RemoveSignalsArgs, RemoveSignalResult]
-	markSignalFn    temporalutil.ExecuteActivityFunc[MarkSignalArgs, MarkSignalResult]
 }
 
 func New(cfg *ModuleConfig, w worker.Worker, sc signalstore.Client, mm *metrics.Module, temporalUIBasePath string) *Module {
@@ -177,7 +176,8 @@ type (
 )
 
 func (m *Module) registerQuerySignalsActivity(w worker.Worker) *Module {
-	m.querySignalsFn = temporalutil.RegisterActivity(w, string(ModuleName), ActivityNameQuerySignals, func(ctx context.Context, args querySignalsArgs) (*querySignalsResult, error) {
+	m.querySignalsFn = querySignals.Execute
+	querySignals.Register(w, func(ctx context.Context, args querySignalsArgs) (*querySignalsResult, error) {
 		var opts []signalstore.GetOption
 		for _, name := range args.SignalNames {
 			opts = append(opts, signalstore.WithName(name))
@@ -209,7 +209,7 @@ func (m *Module) registerQuerySignalsActivity(w worker.Worker) *Module {
 		return &querySignalsResult{
 			Signals: signals,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 	return m
 }
 
@@ -225,7 +225,8 @@ func (m *Module) registerRemoveSignalActivity(w worker.Worker, mm *metrics.Modul
 	if mm != nil {
 		mm.DefineIntCounter(MetricSignalstoreRemoveErrors, "Number of signals that could not be removed")
 	}
-	m.removeSignalFn = temporalutil.RegisterActivity(w, ModuleName, ActivityNameRemoveSignal, func(ctx context.Context, args RemoveSignalArgs) (*RemoveSignalResult, error) {
+	m.removeSignalFn = removeSignal.Execute
+	removeSignal.Register(w, func(ctx context.Context, args RemoveSignalArgs) (*RemoveSignalResult, error) {
 		err := m.Client.Remove(ctx, args.SignalName)
 		// If we fail to remove the signal, then update a metric
 		// tracking the failure and log the failure.
@@ -248,7 +249,7 @@ func (m *Module) registerRemoveSignalActivity(w worker.Worker, mm *metrics.Modul
 			return nil, err
 		}
 		return &RemoveSignalResult{}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 	return m
 }
 
@@ -280,12 +281,12 @@ type (
 )
 
 func (m *Module) registerMarkSignalActivity(w worker.Worker) *Module {
-	m.markSignalFn = temporalutil.RegisterActivity(w, ModuleName, ActivityNameMarkSignal, func(ctx context.Context, args MarkSignalArgs) (*MarkSignalResult, error) {
+	markSignal.Register(w, func(ctx context.Context, args MarkSignalArgs) (*MarkSignalResult, error) {
 		if err := m.Client.Mark(ctx, args.SignalName); err != nil {
 			return nil, fmt.Errorf("failed to mark signal attempt: %w", err)
 		}
 		return &MarkSignalResult{}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 	return m
 }
 
@@ -337,6 +338,33 @@ func (r *PollerRegistration) ScheduleOptions(taskQueue string) client.ScheduleOp
 // creating a Temporal schedule. The caller declares the schedule via
 // ScheduleProvider instead.
 func (m *Module) RegisterPollerWorkflow(w worker.Worker, module, kind string, filterFn SignalFilterFunc, pollingInterval time.Duration, options *PollerOptions) *PollerRegistration {
+	RegisterPollerWorkflow(w.RegisterWorkflow, module, kind, filterFn, options)
+	r := pollerRegistration(module, kind, pollingInterval)
+	r.CreateSignalFn = NewCreateSignalActivityFunc(module, kind)
+	r.RemoveSignalFn = RemovePollerSignalFunc(m.removeSignalFn)
+	return r
+}
+
+var (
+	querySignals = temporalutil.DefineActivity[querySignalsArgs, querySignalsResult](ModuleName, ActivityNameQuerySignals, temporalutil.DefaultFastTimeout)
+	removeSignal = temporalutil.DefineActivity[RemoveSignalArgs, RemoveSignalResult](ModuleName, ActivityNameRemoveSignal, temporalutil.DefaultFastTimeout)
+	markSignal   = temporalutil.DefineActivity[MarkSignalArgs, MarkSignalResult](ModuleName, ActivityNameMarkSignal, temporalutil.DefaultFastTimeout)
+)
+
+func pollerWorkflowName(module, kind string) string {
+	return module + "/" + kind + "_poller"
+}
+
+func pollerRegistration(module, kind string, interval time.Duration) *PollerRegistration {
+	name := pollerWorkflowName(module, kind)
+	return &PollerRegistration{WorkflowName: name, ScheduleID: "schedule_" + name, PollingInterval: interval}
+}
+
+func PollerSchedule(module, kind string, interval time.Duration, taskQueue string) client.ScheduleOptions {
+	return pollerRegistration(module, kind, interval).ScheduleOptions(taskQueue)
+}
+
+func RegisterPollerWorkflow(register func(string, any), module, kind string, filterFn SignalFilterFunc, options *PollerOptions) {
 	attemptLimit := 0
 	filterBatchSize := 0
 	if options != nil {
@@ -344,10 +372,8 @@ func (m *Module) RegisterPollerWorkflow(w worker.Worker, module, kind string, fi
 		filterBatchSize = options.FilterBatchSize
 	}
 	signalKind := fmt.Sprintf("%s/%s", module, kind)
-	workflowName := fmt.Sprintf("%s/%s_poller", module, kind)
-
-	w.RegisterWorkflow(workflowName, func(ctx workflow.Context) error {
-		result, err := m.querySignalsFn(ctx, querySignalsArgs{Kinds: []string{signalKind, kind}, AttemptLimit: attemptLimit}).Get(ctx)
+	register(pollerWorkflowName(module, kind), func(ctx workflow.Context) error {
+		result, err := querySignals.Execute(ctx, querySignalsArgs{Kinds: []string{signalKind, kind}, AttemptLimit: attemptLimit}).Get(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to query signals: %w", err)
 		}
@@ -358,7 +384,7 @@ func (m *Module) RegisterPollerWorkflow(w worker.Worker, module, kind string, fi
 			if err != nil {
 				return fmt.Errorf("failed to filter signals: %w", err)
 			}
-			return m.deliverPollerSignals(ctx, raise)
+			return deliverPollerSignals(ctx, raise)
 		}
 
 		var errs []error
@@ -372,30 +398,13 @@ func (m *Module) RegisterPollerWorkflow(w worker.Worker, module, kind string, fi
 				errs = append(errs, fmt.Errorf("failed to filter signal batch at offset %d with %d signals: %w", offset, len(batch), err))
 				continue
 			}
-			errs = append(errs, m.deliverPollerSignals(ctx, raise))
+			errs = append(errs, deliverPollerSignals(ctx, raise))
 		}
 		return errors.Join(errs...)
 	})
-
-	scheduleID := "schedule_" + workflowName
-	return &PollerRegistration{
-		CreateSignalFn: func(ctx workflow.Context, args CreatePollerSignalArgs, options ...temporalutil.ActivityOption) temporalutil.Future[CreateSignalResult] {
-			info := workflow.GetInfo(ctx)
-			return m.createSignalFn(ctx, createSignalArgs{
-				Kind:                   signalKind,
-				WorkflowID:             info.WorkflowExecution.ID,
-				RunID:                  info.WorkflowExecution.RunID,
-				CreatePollerSignalArgs: args,
-			}, options...)
-		},
-		RemoveSignalFn:  RemovePollerSignalFunc(m.removeSignalFn),
-		WorkflowName:    workflowName,
-		ScheduleID:      scheduleID,
-		PollingInterval: pollingInterval,
-	}
 }
 
-func (m *Module) deliverPollerSignals(ctx workflow.Context, raise *SignalFilterResult) error {
+func deliverPollerSignals(ctx workflow.Context, raise *SignalFilterResult) error {
 	var errs []error
 	for i, signal := range raise.Filtered {
 		var arg any
@@ -406,7 +415,7 @@ func (m *Module) deliverPollerSignals(ctx workflow.Context, raise *SignalFilterR
 			if errors.Is(err, &temporal.UnknownExternalWorkflowExecutionError{}) {
 				logger := workflow.GetLogger(ctx)
 				logger.Info("attempt to signal defunct workflow", "signal", signal.ID.String(), "error", err, "workflowId", signal.WorkflowID, "runId", signal.RunID)
-				if _, rmerr := m.removeSignalFn(ctx, RemoveSignalArgs{SignalName: signal.ID.String()}).Get(ctx); rmerr != nil {
+				if _, rmerr := removeSignal.Execute(ctx, RemoveSignalArgs{SignalName: signal.ID.String()}).Get(ctx); rmerr != nil {
 					logger.Warn("failed to remove signal for defunct workflow execution", "signal", signal.ID.String(), "error", rmerr, "orig_err", err, "workflowId", signal.WorkflowID, "runId", signal.RunID)
 					errs = append(errs, fmt.Errorf("failed to remove signal for defunct workflow execution: %w", rmerr))
 				}
@@ -414,7 +423,7 @@ func (m *Module) deliverPollerSignals(ctx workflow.Context, raise *SignalFilterR
 			}
 			errs = append(errs, fmt.Errorf("failed to signal workflow %q: %w", signal.ID, err))
 		}
-		if _, err := m.markSignalFn(ctx, MarkSignalArgs{SignalName: signal.ID.String()}).Get(ctx); err != nil {
+		if _, err := markSignal.Execute(ctx, MarkSignalArgs{SignalName: signal.ID.String()}).Get(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

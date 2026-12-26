@@ -3,13 +3,18 @@
 
 package worker
 
+// ActivityRegistrar registers activities without exposing workflow registration.
+type ActivityRegistrar interface {
+	RegisterActivity(name string, fn any)
+	TaskQueue() string
+}
+
 // Worker provides an interface for registering workflows.
 type Worker interface {
+	ActivityRegistrar
+
 	// RegisterWorkflow registers a workflow with the worker.
 	RegisterWorkflow(workflowName string, wf any)
-
-	// RegisterActivity registers an activity with the worker.
-	RegisterActivity(activityName string, act any)
 
 	// RegisterDynamicActivity registers a dynamic activity with the worker.
 	RegisterDynamicActivity(act any)
@@ -26,7 +31,4 @@ type Worker interface {
 
 	// Stop stops the worker.
 	Stop()
-
-	// TaskQueue returns the task queue of the worker.
-	TaskQueue() string
 }
