@@ -573,7 +573,7 @@ func (s *Session) constructBuiltIns() (starlark.StringDict, error) {
 	for _, m := range s.rt.builtinModules {
 		constructed := m.ToStarDict(s, s.logger)
 		for name, val := range wfutil.Iterate(constructed) {
-			starVal, err := val.ToStarValue(s.rt, name)
+			starVal, err := s.bindValue(val, name)
 			if err != nil {
 				return nil, fmt.Errorf("error in %s: %w", name, err)
 			}
@@ -587,7 +587,7 @@ func (s *Session) constructBuiltIns() (starlark.StringDict, error) {
 
 		for name, val := range wfutil.Iterate(constructed) {
 			qualifiedName := moduleName + "." + name
-			starVal, err := val.ToStarValue(s.rt, qualifiedName)
+			starVal, err := s.bindValue(val, qualifiedName)
 			if err != nil {
 				return nil, fmt.Errorf("error in %s: %w", name, err)
 			}

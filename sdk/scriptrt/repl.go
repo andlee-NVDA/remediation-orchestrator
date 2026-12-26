@@ -221,9 +221,10 @@ func (s *REPLSession) constructBuiltIns() (starlark.StringDict, error) {
 	defer s.rt.moduleMu.RUnlock()
 
 	for _, m := range s.rt.builtinModules {
-		constructed := m.ToStarDict(&Session{rt: s.rt}, s.logger)
+		session := &Session{rt: s.rt}
+		constructed := m.ToStarDict(session, s.logger)
 		for name, val := range wfutil.Iterate(constructed) {
-			starVal, err := val.ToStarValue(s.rt, name)
+			starVal, err := session.bindValue(val, name)
 			if err != nil {
 				return nil, fmt.Errorf("error in %s: %w", name, err)
 			}
@@ -257,10 +258,11 @@ func (s *REPLSession) buildNamedModule(name string, module Module, builtIns star
 	if module == nil {
 		return nil
 	}
-	constructed := module.ToStarDict(&Session{rt: s.rt}, s.logger)
+	session := &Session{rt: s.rt}
+	constructed := module.ToStarDict(session, s.logger)
 	starDict := starlark.StringDict{}
 	for fnName, val := range wfutil.Iterate(constructed) {
-		starVal, err := val.ToStarValue(s.rt, name+"."+fnName)
+		starVal, err := session.bindValue(val, name+"."+fnName)
 		if err != nil {
 			return err
 		}

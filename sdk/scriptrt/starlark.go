@@ -154,20 +154,21 @@ func (s *starFn) Doc() string {
 }
 
 func implicitStarFnParamCount(fnType reflect.Type) int {
-	if fnType.In(0) == reflect.TypeFor[workflow.Context]() &&
-		fnType.NumIn() > 1 &&
-		fnType.In(1) == reflect.TypeFor[*starlark.Thread]() {
-		return 2
+	for i := range fnType.NumIn() {
+		switch fnType.In(i) {
+		case reflect.TypeFor[workflow.Context](), reflect.TypeFor[*starlark.Thread](), reflect.TypeFor[*Session]():
+		default:
+			return i
+		}
 	}
-	return 1
+	return fnType.NumIn()
 }
 
 func (s *starFn) Params(rt *Runtime) ([]ArgType, error) {
-	if s.gofn.Type().NumIn() == 0 || (s.gofn.Type().In(0) != reflect.TypeFor[*starlark.Thread]() && s.gofn.Type().In(0) != reflect.TypeFor[workflow.Context]()) {
-		return nil, fmt.Errorf("expected a starlark thread or workflow.Context as the first param in go function")
-	}
-
 	implicitParams := implicitStarFnParamCount(s.gofn.Type())
+	if implicitParams == 0 {
+		return nil, fmt.Errorf("expected a starlark thread, workflow.Context or *Session as the first param in go function")
+	}
 
 	nDeprecated := 0
 	for _, p := range s.params {
@@ -230,10 +231,6 @@ func (s *starFn) Params(rt *Runtime) ([]ArgType, error) {
 			if !isFunction && !isCallable {
 				return nil, fmt.Errorf("optional param %s must have a default value", s.params[i].Name)
 			}
-
-			if isFunction {
-				s.params[i].Default = (*starlark.Function)(nil)
-			}
 		} else {
 			defaultType := reflect.TypeOf(s.params[i].Default)
 			if !defaultType.AssignableTo(paramType) {
@@ -255,6 +252,9 @@ func (s *starFn) Params(rt *Runtime) ([]ArgType, error) {
 		}
 		t := s.gofn.Type().In(goArgIndex[i] + implicitParams)
 
+		if param.Optional && param.Default == nil && t == reflect.TypeFor[*starlark.Function]() {
+			param.Default = (*starlark.Function)(nil)
+		}
 		starType, err := toStarType(rt, t.String())
 		if err != nil {
 			return nil, fmt.Errorf("couldn't convert param %s with type %s to starlark type: %w", param.Name, t.String(), err)
@@ -321,6 +321,17 @@ func (s *starFn) MarshalJSON() ([]byte, error) {
 }
 
 func (s *starFn) ToStarValue(rt *Runtime, name string) (starlark.Value, error) {
+	return s.bind(rt, name, nil)
+}
+
+func (s *Session) bindValue(val StarValue, name string) (starlark.Value, error) {
+	if fn, ok := val.(*starFn); ok {
+		return fn.bind(s.rt, name, s)
+	}
+	return val.ToStarValue(s.rt, name)
+}
+
+func (s *starFn) bind(rt *Runtime, name string, session *Session) (starlark.Value, error) {
 	paramTypes, err := s.Params(rt)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't get param types: %w", err)
@@ -337,16 +348,16 @@ func (s *starFn) ToStarValue(rt *Runtime, name string) (starlark.Value, error) {
 		}
 	}
 
-	return makeStarFnWithKwargs(rt, name, s.gofn, requiredParams, optionalParams, s.allowedDuringValidation), nil
+	return makeStarFnWithKwargs(rt, session, name, s.gofn, requiredParams, optionalParams, s.allowedDuringValidation), nil
 }
 
 // MakeStarFn creates a builtin Starlark function from a Go function.
 //
-//   - The first parameter of the Go function must be a *starlark.Thread or workflow.Context.
-//   - A callback whose first parameter is workflow.Context may optionally receive
-//     *starlark.Thread as its second parameter when it must invoke a Starlark callback.
+//   - Begin with one or more implicit parameters: workflow.Context, *starlark.Thread,
+//     or *Session. The session belongs to the script defining the binding, even
+//     when another script calls it via load().
 //   - The Go function must return an error type.
-//   - Parameter docs must be provided for all parameters, excluding the thread, and in the order that they are defined.
+//   - Parameter docs must be provided for all parameters, excluding implicit parameters, and in the order that they are defined.
 //   - Optional parameters must come after required parameters.
 //   - Optional parameters must provide default values except for the *starlark.Function type.
 //   - Return docs must be provided for all returns, excluding the error, and in the order that they are defined.
