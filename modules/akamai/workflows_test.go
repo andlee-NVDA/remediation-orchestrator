@@ -22,11 +22,10 @@ import (
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
 
-func workflowModule(env *testsuite.TestWorkflowEnvironment, fn func(context.Context, request) (*result, error)) *module {
+func registerTestActivities(env *testsuite.TestWorkflowEnvironment, fn func(context.Context, request) (*result, error)) {
 	env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: "akamai/request_attempt"})
 	env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: "akamai/upload_attachment"})
 	env.RegisterActivityWithOptions(func(ctx context.Context, r request) (*result, error) {
@@ -39,12 +38,6 @@ func workflowModule(env *testsuite.TestWorkflowEnvironment, fn func(context.Cont
 		}
 		return v, nil
 	}, activity.RegisterOptions{Name: "akamai/wait_for_state"})
-	single := temporalutil.WithActivityRetryPolicy(&temporal.RetryPolicy{MaximumAttempts: 1})
-	return &module{
-		attempt: temporalutil.NewExecuteActivityFunc[request, result](ModuleName, "request_attempt", nil, temporalutil.DefaultFastTimeout, single),
-		upload:  temporalutil.NewExecuteActivityFunc[request, result](ModuleName, "upload_attachment", nil, temporalutil.DefaultSlowTimeout, single),
-		wait:    temporalutil.NewExecuteActivityFunc[request, result](ModuleName, "wait_for_state", nil, temporalutil.DefaultFastTimeout),
-	}
 }
 
 func TestRateLimitRetries(t *testing.T) {
@@ -52,7 +45,7 @@ func TestRateLimitRetries(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			calls := 0
-			m := workflowModule(env, func(context.Context, request) (*result, error) {
+			registerTestActivities(env, func(context.Context, request) (*result, error) {
 				calls++
 				if action == "get_instance" && calls == 6 {
 					return &result{Instance: &Instance{ID: 42}}, nil
@@ -62,7 +55,7 @@ func TestRateLimitRetries(t *testing.T) {
 			var elapsed time.Duration
 			env.ExecuteWorkflow(func(ctx workflow.Context) error {
 				start := workflow.Now(ctx)
-				_, err := m.execute(ctx, request{Action: action, InstanceID: 42, TicketID: 12, Summary: "fault", Description: "evidence"})
+				_, err := execute(ctx, request{Action: action, InstanceID: 42, TicketID: 12, Summary: "fault", Description: "evidence"})
 				elapsed = workflow.Now(ctx).Sub(start)
 				return err
 			})
@@ -87,7 +80,7 @@ func TestReadBackoffAndUncertainMutation(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			var attempts []time.Time
-			m := workflowModule(env, func(ctx context.Context, r request) (*result, error) {
+			registerTestActivities(env, func(ctx context.Context, r request) (*result, error) {
 				attempts = append(attempts, env.Now())
 				if action == "get_instance" && len(attempts) == 5 {
 					return &result{Instance: &Instance{ID: 42}}, nil
@@ -95,7 +88,7 @@ func TestReadBackoffAndUncertainMutation(t *testing.T) {
 				return nil, responseError(503, action != "get_instance", retryDelayForAttempt(ctx, r, "12"))
 			})
 			env.ExecuteWorkflow(func(ctx workflow.Context) error {
-				_, err := m.execute(ctx, request{Action: action, InstanceID: 42})
+				_, err := execute(ctx, request{Action: action, InstanceID: 42})
 				return err
 			})
 			if action == "reboot_instance" {
@@ -123,12 +116,12 @@ func TestReadBackoffAndUncertainMutation(t *testing.T) {
 func TestWriteTimeoutIsNotRetried(t *testing.T) {
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 	calls := 0
-	m := workflowModule(env, func(context.Context, request) (*result, error) {
+	registerTestActivities(env, func(context.Context, request) (*result, error) {
 		calls++
 		return nil, temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_START_TO_CLOSE, nil)
 	})
 	env.ExecuteWorkflow(func(ctx workflow.Context) error {
-		_, err := m.execute(ctx, request{Action: "reboot_instance", InstanceID: 42})
+		_, err := execute(ctx, request{Action: "reboot_instance", InstanceID: 42})
 		return err
 	})
 	errorType(t, env.GetWorkflowError(), "SubmissionUnknown")
@@ -142,7 +135,7 @@ func TestRecyclePreflight(t *testing.T) {
 		t.Run(mismatch, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			var actions []string
-			m := workflowModule(env, func(_ context.Context, r request) (*result, error) {
+			registerTestActivities(env, func(_ context.Context, r request) (*result, error) {
 				actions = append(actions, r.Action)
 				switch r.Action {
 				case "get_lke_node":
@@ -167,7 +160,7 @@ func TestRecyclePreflight(t *testing.T) {
 				return nil, fmt.Errorf("unexpected action %s", r.Action)
 			})
 			env.ExecuteWorkflow(func(ctx workflow.Context) error {
-				_, e := m.recycle(ctx, request{Action: "recycle_lke_node", ClusterID: 7, NodeID: "opaque", InstanceID: 42})
+				_, e := recycle(ctx, request{Action: "recycle_lke_node", ClusterID: 7, NodeID: "opaque", InstanceID: 42})
 				return e
 			})
 			if mismatch != "" {
@@ -187,7 +180,7 @@ func TestResolveLKENode(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			pages := 0
-			m := workflowModule(env, func(_ context.Context, r request) (*result, error) {
+			registerTestActivities(env, func(_ context.Context, r request) (*result, error) {
 				cid := int64(7)
 				pid := int64(9)
 				switch r.Action {
@@ -232,7 +225,7 @@ func TestResolveLKENode(t *testing.T) {
 					c := int64(8)
 					expected = &c
 				}
-				return m.resolve(ctx, 42, expected)
+				return resolve(ctx, 42, expected)
 			})
 			switch mode {
 			case "success", "stable v4":
@@ -260,7 +253,7 @@ func TestWaitDeadline(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			calls := 0
-			m := workflowModule(env, func(context.Context, request) (*result, error) {
+			registerTestActivities(env, func(context.Context, request) (*result, error) {
 				calls++
 				if mode == "not found" {
 					return nil, failure("NotFound", "gone")
@@ -271,7 +264,7 @@ func TestWaitDeadline(t *testing.T) {
 				}
 				return &result{Instance: &Instance{ID: 42, Status: state}}, nil
 			})
-			env.ExecuteWorkflow(func(ctx workflow.Context) (*Instance, error) { return m.waitInstance(ctx, 42, "running", "30s", "10s") })
+			env.ExecuteWorkflow(func(ctx workflow.Context) (*Instance, error) { return waitInstance(ctx, 42, "running", "30s", "10s") })
 			switch mode {
 			case "timeout":
 				errorType(t, env.GetWorkflowError(), "WaitTimeout")
@@ -303,12 +296,12 @@ func TestTicketWaitClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			calls := 0
-			m := workflowModule(env, func(context.Context, request) (*result, error) {
+			registerTestActivities(env, func(context.Context, request) (*result, error) {
 				status := tc.statuses[min(calls, len(tc.statuses)-1)]
 				calls++
 				return &result{Ticket: &Ticket{ID: 12, Status: status}}, nil
 			})
-			env.ExecuteWorkflow(func(ctx workflow.Context) (*Ticket, error) { return m.waitTicketClosed(ctx, 12, "30s", "10s") })
+			env.ExecuteWorkflow(func(ctx workflow.Context) (*Ticket, error) { return waitTicketClosed(ctx, 12, "30s", "10s") })
 			if tc.wantTimeout {
 				errorType(t, env.GetWorkflowError(), "WaitTimeout")
 				return
@@ -332,11 +325,11 @@ func TestTicketWaitClosed(t *testing.T) {
 
 func TestTicketWaitTimeoutPreservesReadError(t *testing.T) {
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
-	m := workflowModule(env, func(context.Context, request) (*result, error) {
+	registerTestActivities(env, func(context.Context, request) (*result, error) {
 		return nil, temporal.NewApplicationError("provider temporarily unavailable", "ProviderUnavailable")
 	})
 	env.ExecuteWorkflow(func(ctx workflow.Context) (*Ticket, error) {
-		return m.waitTicketClosed(ctx, 12, "30s", "10s")
+		return waitTicketClosed(ctx, 12, "30s", "10s")
 	})
 	err := env.GetWorkflowError()
 	errorType(t, err, "WaitTimeout")
@@ -346,11 +339,7 @@ func TestTicketWaitTimeoutPreservesReadError(t *testing.T) {
 }
 
 func TestStarlarkBindings(t *testing.T) {
-	m, e := NewModule(&ModuleConfig{Token: "test"}, worker.NewMockWorker())
-	if e != nil {
-		t.Fatal(e)
-	}
-	rt := scriptrt.NewRuntimeWithModules(slogt.New(t), scriptrt.NewModules(scriptrt.WithModule(ModuleName, scriptrt.ModuleFunc(m.Doc(), m.ToStarDict, m.StarTypes()...))))
+	rt := scriptrt.NewRuntimeWithModules(slogt.New(t), scriptrt.NewModules(scriptrt.WithModule(ModuleName, akamaiStarlark.Module())))
 	session, e := rt.LoadScript(&scriptrt.Script{Name: "test.star", Contents: `
 def main():
     instance = akamai.get_instance(42)
@@ -376,7 +365,7 @@ def invalid():
 		t.Run(entry, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			calls := 0
-			active := workflowModule(env, func(_ context.Context, r request) (*result, error) {
+			registerTestActivities(env, func(_ context.Context, r request) (*result, error) {
 				calls++
 				switch r.Action {
 				case "get_instance":
@@ -405,7 +394,6 @@ def invalid():
 				}
 				return nil, fmt.Errorf("unexpected action")
 			})
-			*m = *active
 			env.ExecuteWorkflow(func(ctx workflow.Context) (string, error) {
 				f, err := session.GetGlobal(entry)
 				if err != nil {
@@ -442,7 +430,7 @@ def invalid():
 	if _, err := scriptrt.GenerateModuleDocs(rt, scriptrt.JSONDocWithLocationGenerator()); err != nil {
 		t.Fatalf("module docs: %v", err)
 	}
-	for name, fn := range m.ToStarDict(nil, nil).Functions() {
+	for name, fn := range akamaiStarlark.Dict.Functions() {
 		if _, e := fn.Params(rt); e != nil {
 			t.Errorf("%s params: %v", name, e)
 		}
@@ -459,7 +447,7 @@ func TestResolverBounds(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			pages := 0
-			m := workflowModule(env, func(_ context.Context, r request) (*result, error) {
+			registerTestActivities(env, func(_ context.Context, r request) (*result, error) {
 				if r.Action == "get_instance" {
 					return &result{Instance: &Instance{ID: 42, Region: "us-east", LKEClusterID: int64ptr(7)}}, nil
 				}
@@ -473,7 +461,7 @@ func TestResolverBounds(t *testing.T) {
 				}
 				return &result{Pools: &LKENodePoolPage{Items: []LKENodePool{pool}, Page: r.Page, Pages: 101, Results: 101}}, nil
 			})
-			env.ExecuteWorkflow(func(ctx workflow.Context) (*LKEWorkerRef, error) { return m.resolve(ctx, 42, nil) })
+			env.ExecuteWorkflow(func(ctx workflow.Context) (*LKEWorkerRef, error) { return resolve(ctx, 42, nil) })
 			switch mode {
 			case "pages":
 				errorType(t, env.GetWorkflowError(), "ResolutionUnstable")
@@ -491,7 +479,7 @@ func TestResolverBounds(t *testing.T) {
 }
 
 func TestBreakfixSurface(t *testing.T) {
-	functions := (&module{}).ToStarDict(nil, nil).Functions()
+	functions := akamaiStarlark.Dict.Functions()
 	for _, name := range []string{"get_lke_cluster", "list_lke_clusters", "list_maintenance", "get_lke_node_pool", "migrate_instance", "delete_instance"} {
 		if _, ok := functions[name]; ok {
 			t.Errorf("%s is outside the v1 breakfix surface", name)
@@ -502,7 +490,7 @@ func TestBreakfixSurface(t *testing.T) {
 func TestAttachmentSingleAttempt(t *testing.T) {
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 	calls := 0
-	m := workflowModule(env, func(_ context.Context, r request) (*result, error) {
+	registerTestActivities(env, func(_ context.Context, r request) (*result, error) {
 		calls++
 		if r.Action != "attach_support_ticket_file" || r.TicketID != 12 || r.File == nil || r.File.Name != "evidence.txt" {
 			return nil, fmt.Errorf("upload input not preserved")
@@ -510,7 +498,7 @@ func TestAttachmentSingleAttempt(t *testing.T) {
 		return nil, temporal.NewApplicationError("rate limited", "RateLimited")
 	})
 	env.ExecuteWorkflow(func(ctx workflow.Context) error {
-		_, err := m.execute(ctx, request{Action: "attach_support_ticket_file", TicketID: 12, File: &scriptrt.File{Name: "evidence.txt", FileSource: "test", FileSourceInternalID: "data"}})
+		_, err := execute(ctx, request{Action: "attach_support_ticket_file", TicketID: 12, File: &scriptrt.File{Name: "evidence.txt", FileSource: "test", FileSourceInternalID: "data"}})
 		return err
 	})
 	errorType(t, env.GetWorkflowError(), "RateLimited")
@@ -521,11 +509,11 @@ func TestAttachmentSingleAttempt(t *testing.T) {
 
 func TestUploadActivityTimeouts(t *testing.T) {
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
-	m := workflowModule(env, func(_ context.Context, r request) (*result, error) { return &result{Receipt: receipt(r)}, nil })
+	registerTestActivities(env, func(_ context.Context, r request) (*result, error) { return &result{Receipt: receipt(r)}, nil })
 	var got activity.Info
 	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) { got = *info })
 	env.ExecuteWorkflow(func(ctx workflow.Context) error {
-		_, err := m.execute(ctx, request{Action: "attach_support_ticket_file", TicketID: 12, File: &scriptrt.File{Name: "evidence.txt"}})
+		_, err := execute(ctx, request{Action: "attach_support_ticket_file", TicketID: 12, File: &scriptrt.File{Name: "evidence.txt"}})
 		return err
 	})
 	if err := env.GetWorkflowError(); err != nil {
@@ -539,7 +527,7 @@ func TestUploadActivityTimeouts(t *testing.T) {
 func TestReadRetryAfterBeyondTwoMinutes(t *testing.T) {
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 	calls := 0
-	m := workflowModule(env, func(context.Context, request) (*result, error) {
+	registerTestActivities(env, func(context.Context, request) (*result, error) {
 		calls++
 		if calls == 1 {
 			return nil, temporal.NewApplicationErrorWithOptions("rate limited", "RateLimited", temporal.ApplicationErrorOptions{NextRetryDelay: 3 * time.Minute})
@@ -549,7 +537,7 @@ func TestReadRetryAfterBeyondTwoMinutes(t *testing.T) {
 	var elapsed time.Duration
 	env.ExecuteWorkflow(func(ctx workflow.Context) error {
 		start := workflow.Now(ctx)
-		_, err := m.execute(ctx, request{Action: "get_instance", InstanceID: 42})
+		_, err := execute(ctx, request{Action: "get_instance", InstanceID: 42})
 		elapsed = workflow.Now(ctx).Sub(start)
 		return err
 	})
@@ -564,7 +552,7 @@ func TestReadRetryAfterBeyondTwoMinutes(t *testing.T) {
 func TestResolverAllowsCallerBudgetBeyondFiveMinutes(t *testing.T) {
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 	instanceReads := 0
-	m := workflowModule(env, func(_ context.Context, r request) (*result, error) {
+	registerTestActivities(env, func(_ context.Context, r request) (*result, error) {
 		switch r.Action {
 		case "get_instance":
 			instanceReads++
@@ -585,7 +573,7 @@ func TestResolverAllowsCallerBudgetBeyondFiveMinutes(t *testing.T) {
 	var elapsed time.Duration
 	env.ExecuteWorkflow(func(ctx workflow.Context) (*LKEWorkerRef, error) {
 		start := workflow.Now(ctx)
-		ref, err := m.resolve(ctx, 42, nil)
+		ref, err := resolve(ctx, 42, nil)
 		elapsed = workflow.Now(ctx).Sub(start)
 		return ref, err
 	})

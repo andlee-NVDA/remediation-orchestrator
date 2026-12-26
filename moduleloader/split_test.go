@@ -8,19 +8,24 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
 	historypb "go.temporal.io/api/history/v1"
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/testsuite"
 	temporalworker "go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules"
+	_ "github.com/dsx-ai-factory/remediation-orchestrator/modules/akamai"
 	_ "github.com/dsx-ai-factory/remediation-orchestrator/modules/kv"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/core"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
@@ -33,6 +38,41 @@ import (
 func TestKVWorkflowBindings(t *testing.T) {
 	checkSplitModule(t, "kv", "datacenter='workflow'\n[modules.kv]", `kv.get("collection", "key")`,
 		"356993164cd88218d68273166e63e690b984e1b61a47cdde1f64c1bebab7a592")
+}
+
+func TestAkamaiWorkflowBindings(t *testing.T) {
+	checkSplitModule(t, "akamai", `[modules.akamai]
+base_url="https://unused.example.org/v4"
+token="alternate"
+request_timeout="5s"`, `akamai.reboot_instance(42)`,
+		"465d6029bbc5bd09038d4947035485a82d6c099ebd38be97700cc612ef4a832c")
+}
+
+func TestAkamaiActivityUsesItsOwnConfig(t *testing.T) {
+	if _, _, err := ConstructDocsRuntimeFromTOML(slog.Default(), "[modules.akamai]"); err == nil || !strings.Contains(err.Error(), "token is required") {
+		t.Fatalf("missing token: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/v4/linode/instances/42/reboot" || r.Header.Get("Authorization") != "Bearer activity" {
+			t.Error("unexpected reboot request or authorization")
+		}
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	config := fmt.Sprintf("[modules.akamai]\nbase_url=%q\ntoken='activity'", server.URL+"/v4")
+	build, err := buildDynamicActivity("tenant", config, NoopModuleInfra())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, ok := build.activities["akamai"].Get("request_attempt")
+	if !ok {
+		t.Fatal("missing request activity")
+	}
+	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: "akamai/request_attempt"})
+	if _, err := env.ExecuteActivity("akamai/request_attempt", map[string]any{"Action": "reboot_instance", "InstanceID": 42}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
