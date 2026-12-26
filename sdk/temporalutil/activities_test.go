@@ -16,6 +16,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker/workertest"
 )
 
 // Test Input/Output structs for the dummy activity
@@ -38,6 +39,42 @@ func setupTestEnvironment(t *testing.T) (*testsuite.WorkflowTestSuite, *testsuit
 	env := testSuite.NewTestWorkflowEnvironment()
 	testWorker := worker.NewMockWorker()
 	return testSuite, env, testWorker
+}
+
+func TestDefinedActivity(t *testing.T) {
+	_, env, _ := setupTestEnvironment(t)
+	w := workertest.NewRecordingWorker()
+	a := DefineActivity[TestInput, TestOutput]("example", "process", DefaultFastTimeout, WithActivityMaximumAttempts(2))
+	a.Register(w, testActivity)
+	fn, ok := w.Activities["example/process"]
+	if !ok {
+		t.Fatal("activity not registered under example/process")
+	}
+	env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: "example/process"})
+	env.ExecuteWorkflow(func(ctx workflow.Context) error {
+		for _, attempts := range []int32{1, 2} {
+			var opts []ActivityOption
+			if attempts == 1 {
+				opts = append(opts, WithActivityMaximumAttempts(1))
+			}
+			opts = append(opts, func(o *workflow.ActivityOptions) {
+				if o.RetryPolicy.MaximumAttempts != attempts || o.RetryPolicy.InitialInterval != DefaultRetryPolicy.InitialInterval || o.StartToCloseTimeout != DefaultFastTimeout.StartToClose {
+					t.Errorf("unexpected options: %+v, retry: %+v", o, o.RetryPolicy)
+				}
+			})
+			out, err := a.Execute(ctx, TestInput{Value: "input"}, opts...).Get(ctx)
+			if err != nil {
+				return err
+			}
+			if out.Result != "Processed: input" {
+				t.Errorf("unexpected result: %+v", out)
+			}
+		}
+		return nil
+	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestRetryPolicy verifies that the activity retry policy is correctly applied
