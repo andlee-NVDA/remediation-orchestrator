@@ -6,58 +6,31 @@ package kv
 import (
 	"encoding/json"
 	"fmt"
-	"log/slog"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
 
-// Module exposes a generic, tenant-scoped durable key-value store to Starlark.
-type Module struct {
-	activities *Activities
-	getFn      temporalutil.ExecuteActivityFunc[GetArgs, GetResult]
-	setFn      temporalutil.ExecuteActivityFunc[SetArgs, OpResult]
-	existsFn   temporalutil.ExecuteActivityFunc[ExistsArgs, ExistsResult]
-	deleteFn   temporalutil.ExecuteActivityFunc[DeleteArgs, OpResult]
-	listFn     temporalutil.ExecuteActivityFunc[ListArgs, ListResult]
-}
+var (
+	get       = temporalutil.DefineActivity[GetArgs, GetResult]("kv", "get", temporalutil.DefaultFastTimeout)
+	exists    = temporalutil.DefineActivity[ExistsArgs, ExistsResult]("kv", "exists", temporalutil.DefaultFastTimeout)
+	set       = temporalutil.DefineActivity[SetArgs, OpResult]("kv", "set", temporalutil.DefaultFastTimeout)
+	deleteKey = temporalutil.DefineActivity[DeleteArgs, OpResult]("kv", "delete", temporalutil.DefaultFastTimeout)
+	list      = temporalutil.DefineActivity[ListArgs, ListResult]("kv", "list", temporalutil.DefaultFastTimeout)
+)
 
-// NewModule creates the kv module and registers its activities on the worker.
-func NewModule(w worker.Worker, pool *pgxpool.Pool) *Module {
-	m := &Module{activities: NewActivities(pool)}
-	if w != nil {
-		m.getFn = temporalutil.RegisterActivity(w, "kv", "get", m.activities.Get, temporalutil.DefaultFastTimeout)
-		m.existsFn = temporalutil.RegisterActivity(w, "kv", "exists", m.activities.Exists, temporalutil.DefaultFastTimeout)
-		m.setFn = temporalutil.RegisterActivity(w, "kv", "set", m.activities.Set, temporalutil.DefaultFastTimeout)
-		m.deleteFn = temporalutil.RegisterActivity(w, "kv", "delete", m.activities.Delete, temporalutil.DefaultFastTimeout)
-		m.listFn = temporalutil.RegisterActivity(w, "kv", "list", m.activities.List, temporalutil.DefaultFastTimeout)
-	}
-	return m
-}
-
-// Doc implements scriptrt.Module.
-func (m *Module) Doc() string {
-	return "kv is a durable, tenant-scoped key-value store. Values are grouped into case-sensitive collections; use stable lowercase names such as sync_state. Use for sync state and small mappings. get/exists read, set upserts, delete removes, list pages through a collection by key prefix."
-}
-
-// StarTypes implements scriptrt.Module.
-func (m *Module) StarTypes() []scriptrt.StarType {
-	return []scriptrt.StarType{
+var kvStarlark = scriptrt.StarlarkDef{
+	Doc: "kv is a durable, tenant-scoped key-value store. Values are grouped into case-sensitive collections; use stable lowercase names such as sync_state. Use for sync state and small mappings. get/exists read, set upserts, delete removes, list pages through a collection by key prefix.",
+	Types: []scriptrt.StarType{
 		scriptrt.MakeStarType("KV Get Result", &GetResult{}),
 		scriptrt.MakeStarType("KV Exists Result", &ExistsResult{}),
 		scriptrt.MakeStarType("KV Operation Result", &OpResult{}),
 		scriptrt.MakeStarType("KV List Result", &ListResult{}),
-	}
-}
-
-// ToStarDict implements scriptrt.Module.
-func (m *Module) ToStarDict(_ *scriptrt.Session, _ *slog.Logger) scriptrt.StarDict {
-	return scriptrt.StarDict{
+	},
+	Dict: scriptrt.StarDict{
 		"get": scriptrt.MakeStarFn(
 			"Get a value by collection and key.",
 			[]scriptrt.Param{
@@ -66,7 +39,7 @@ func (m *Module) ToStarDict(_ *scriptrt.Session, _ *slog.Logger) scriptrt.StarDi
 			},
 			[]scriptrt.Return{{Name: "result", Doc: "Result with .value and .found."}},
 			func(ctx workflow.Context, collection, key string) (*GetResult, error) {
-				return m.getFn(ctx, GetArgs{Collection: collection, Key: key}).Get(ctx)
+				return get.Execute(ctx, GetArgs{Collection: collection, Key: key}).Get(ctx)
 			},
 		),
 		"exists": scriptrt.MakeStarFn(
@@ -77,7 +50,7 @@ func (m *Module) ToStarDict(_ *scriptrt.Session, _ *slog.Logger) scriptrt.StarDi
 			},
 			[]scriptrt.Return{{Name: "result", Doc: "Result with .exists."}},
 			func(ctx workflow.Context, collection, key string) (*ExistsResult, error) {
-				return m.existsFn(ctx, ExistsArgs{Collection: collection, Key: key}).Get(ctx)
+				return exists.Execute(ctx, ExistsArgs{Collection: collection, Key: key}).Get(ctx)
 			},
 		),
 		"set": scriptrt.MakeStarFn(
@@ -97,7 +70,7 @@ func (m *Module) ToStarDict(_ *scriptrt.Session, _ *slog.Logger) scriptrt.StarDi
 				if err != nil {
 					return nil, fmt.Errorf("kv: set %s/%s: encode value: %w", collection, key, err)
 				}
-				return m.setFn(ctx, SetArgs{Collection: collection, Key: key, Value: raw}).Get(ctx)
+				return set.Execute(ctx, SetArgs{Collection: collection, Key: key, Value: raw}).Get(ctx)
 			},
 		),
 		"delete": scriptrt.MakeStarFn(
@@ -108,7 +81,7 @@ func (m *Module) ToStarDict(_ *scriptrt.Session, _ *slog.Logger) scriptrt.StarDi
 			},
 			[]scriptrt.Return{{Name: "result", Doc: "Result with .success."}},
 			func(ctx workflow.Context, collection, key string) (*OpResult, error) {
-				return m.deleteFn(ctx, DeleteArgs{Collection: collection, Key: key}).Get(ctx)
+				return deleteKey.Execute(ctx, DeleteArgs{Collection: collection, Key: key}).Get(ctx)
 			},
 		),
 		"list": scriptrt.MakeStarFn(
@@ -121,8 +94,8 @@ func (m *Module) ToStarDict(_ *scriptrt.Session, _ *slog.Logger) scriptrt.StarDi
 			},
 			[]scriptrt.Return{{Name: "result", Doc: "Result with .items ([{key, value, updated_at}]), .count, and .next_cursor."}},
 			func(ctx workflow.Context, collection, prefix string, limit int, after string) (*ListResult, error) {
-				return m.listFn(ctx, ListArgs{Collection: collection, Prefix: prefix, Limit: limit, After: after}).Get(ctx)
+				return list.Execute(ctx, ListArgs{Collection: collection, Prefix: prefix, Limit: limit, After: after}).Get(ctx)
 			},
 		),
-	}
+	},
 }

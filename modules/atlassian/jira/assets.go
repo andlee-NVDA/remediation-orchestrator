@@ -10,7 +10,6 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
 
@@ -45,9 +44,7 @@ func (ws *AssetsWorkspace) Attrs() scriptrt.StarDict {
 }
 
 func (ws *AssetsWorkspace) Objects(ctx workflow.Context, aql string) ([]*Asset, error) {
-	fn := temporalutil.NewExecuteActivityFunc[assetsFilterArgs, assetsFilterResult](
-		ModuleName, ActivityAssetsFilter, nil, temporalutil.DefaultFastTimeout)
-	result, err := fn(ctx, assetsFilterArgs{
+	result, err := assetsFilterActivity.Execute(ctx, assetsFilterArgs{
 		ConnectionName: ws.ConnectionName,
 		WorkspaceID:    ws.WorkspaceID,
 		AQL:            aql,
@@ -59,9 +56,7 @@ func (ws *AssetsWorkspace) Objects(ctx workflow.Context, aql string) ([]*Asset, 
 }
 
 func (ws *AssetsWorkspace) Object(ctx workflow.Context, id string) (*Asset, error) {
-	fn := temporalutil.NewExecuteActivityFunc[assetsGetArgs, assetsGetResult](
-		ModuleName, ActivityAssetsGet, nil, temporalutil.DefaultFastTimeout)
-	result, err := fn(ctx, assetsGetArgs{
+	result, err := assetsGetActivity.Execute(ctx, assetsGetArgs{
 		ConnectionName: ws.ConnectionName,
 		WorkspaceID:    ws.WorkspaceID,
 		ObjectID:       id,
@@ -101,9 +96,7 @@ func (a *Asset) Attrs() scriptrt.StarDict {
 			},
 			[]scriptrt.Return{{Name: "values", Doc: "A dict of field name to value."}},
 			func(ctx workflow.Context, fields []string) (map[string]any, error) {
-				fn := temporalutil.NewExecuteActivityFunc[assetsFieldsArgs, assetsFieldsResult](
-					ModuleName, ActivityAssetsFields, nil, temporalutil.DefaultFastTimeout)
-				result, err := fn(ctx, assetsFieldsArgs{
+				result, err := assetsFieldsActivity.Execute(ctx, assetsFieldsArgs{
 					ConnectionName: a.ConnectionName,
 					WorkspaceID:    a.WorkspaceID,
 					ObjectID:       a.ID,

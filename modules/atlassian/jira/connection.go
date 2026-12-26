@@ -13,7 +13,6 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/workflows"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/core"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
 
@@ -118,30 +117,22 @@ func (conn *Connection) ServerInfo(ctx workflow.Context) (*ConnectionInfo, error
 // Activity execution methods for Connection
 
 func (conn *Connection) executeServerInfo(ctx workflow.Context) (*serverInfoResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[serverInfoArgs, serverInfoResult](
-		ModuleName, ActivityServerInfo, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, serverInfoArgs{Connection: conn}).Get(ctx)
+	return serverInfoActivity.Execute(ctx, serverInfoArgs{Connection: conn}).Get(ctx)
 }
 
 func (conn *Connection) executeSearchWorkItem(ctx workflow.Context, jql string) (*searchWorkItemResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[searchWorkItemArgs, searchWorkItemResult](
-		ModuleName, ActivitySearch, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, searchWorkItemArgs{Connection: conn, JQL: jql}).Get(ctx)
+	return searchWorkItemActivity.Execute(ctx, searchWorkItemArgs{Connection: conn, JQL: jql}).Get(ctx)
 }
 
 func (conn *Connection) executeGetWorkItem(ctx workflow.Context, keyOrID string) (*searchWorkItemResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[getWorkItemArgs, searchWorkItemResult](
-		ModuleName, ActivityGetWorkItem, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, getWorkItemArgs{
+	return getWorkItemActivity.Execute(ctx, getWorkItemArgs{
 		connectionArgs: connectionArgs{Connection: conn},
 		KeyOrID:        keyOrID,
 	}).Get(ctx)
 }
 
 func (conn *Connection) executeGetSpace(ctx workflow.Context, spaceKeyOrID string) (*getSpaceResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[getSpaceArgs, getSpaceResult](
-		ModuleName, ActivityGetSpace, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, getSpaceArgs{
+	return getSpaceActivity.Execute(ctx, getSpaceArgs{
 		connectionArgs: connectionArgs{Connection: conn},
 		SpaceKeyOrID:   spaceKeyOrID,
 	}).Get(ctx)

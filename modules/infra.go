@@ -52,6 +52,8 @@ type Infra struct {
 	// never runs an activity. A constructor may then skip a dependency only
 	// activities use, as claim does with the pool.
 	MetadataOnly bool
+	// RegisterFileSource adds a source to this activity build, never to another tenant's registry.
+	RegisterFileSource func(scriptrt.FileSourceSpec)
 }
 
 // Maestro is the workflow-flavoured Maestro a constructor hands its module:

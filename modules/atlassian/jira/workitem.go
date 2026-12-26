@@ -17,7 +17,6 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/messaging"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/patterns"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
 
@@ -420,9 +419,7 @@ func (s *WorkItemCaseJQLEventSource) Hash() (uint32, error) {
 // Activity execution methods for WorkItem
 
 func (wi *WorkItem) executeWorkItemGet(ctx workflow.Context, fields, properties []string) (*workItemGetResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemGetArgs, workItemGetResult](
-		ModuleName, ActivityWorkItemFieldMap, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemGetArgs{
+	return workItemGetActivity.Execute(ctx, workItemGetArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -433,9 +430,7 @@ func (wi *WorkItem) executeWorkItemGet(ctx workflow.Context, fields, properties 
 }
 
 func (wi *WorkItem) executeWorkItemEdit(ctx workflow.Context, update *workItemUpdates) (*workItemEditResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemEditArgs, workItemEditResult](
-		ModuleName, ActivityWorkItemUpdate, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemEditArgs{
+	return workItemEditActivity.Execute(ctx, workItemEditArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -445,9 +440,7 @@ func (wi *WorkItem) executeWorkItemEdit(ctx workflow.Context, update *workItemUp
 }
 
 func (wi *WorkItem) executeWorkItemAttach(ctx workflow.Context, file *scriptrt.File) (*workItemAttachResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemAttachArgs, workItemAttachResult](
-		ModuleName, ActivityWorkItemAttach, nil, temporalutil.DefaultSlowTimeout)
-	return fn(ctx, workItemAttachArgs{
+	return workItemAttachActivity.Execute(ctx, workItemAttachArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -457,9 +450,7 @@ func (wi *WorkItem) executeWorkItemAttach(ctx workflow.Context, file *scriptrt.F
 }
 
 func (wi *WorkItem) executeWorkItemCommentPage(ctx workflow.Context, startAt, pageSize int) (*workItemCommentPageResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemCommentPageArgs, workItemCommentPageResult](
-		ModuleName, ActivityWorkItemCommentPage, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemCommentPageArgs{
+	return workItemCommentPageActivity.Execute(ctx, workItemCommentPageArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -470,9 +461,7 @@ func (wi *WorkItem) executeWorkItemCommentPage(ctx workflow.Context, startAt, pa
 }
 
 func (wi *WorkItem) executeWorkItemCommentAdd(ctx workflow.Context, comment any, expand []string) (*workItemCommentAddResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemCommentAddArgs, workItemCommentAddResult](
-		ModuleName, ActivityWorkItemCommentAdd, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemCommentAddArgs{
+	return workItemCommentAddActivity.Execute(ctx, workItemCommentAddArgs{
 		Connection:   &Connection{Name: wi.ConnectionName},
 		IssueKeyOrID: wi.Key,
 		Comment:      comment,
@@ -481,9 +470,7 @@ func (wi *WorkItem) executeWorkItemCommentAdd(ctx workflow.Context, comment any,
 }
 
 func (wi *WorkItem) executeWorkItemCommentEdit(ctx workflow.Context, commentID string, comment any, expand []string) (*workItemCommentEditResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemCommentEditArgs, workItemCommentEditResult](
-		ModuleName, ActivityWorkItemCommentEdit, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemCommentEditArgs{
+	return workItemCommentEditActivity.Execute(ctx, workItemCommentEditArgs{
 		Connection:   &Connection{Name: wi.ConnectionName},
 		IssueKeyOrID: wi.Key,
 		CommentID:    commentID,
@@ -493,9 +480,7 @@ func (wi *WorkItem) executeWorkItemCommentEdit(ctx workflow.Context, commentID s
 }
 
 func (wi *WorkItem) executeWorkItemCommentList(ctx workflow.Context, commentIDs, expand []string, startAt int) (*workItemCommentListResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemCommentListArgs, workItemCommentListResult](
-		ModuleName, ActivityWorkItemCommentList, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemCommentListArgs{
+	return workItemCommentListActivity.Execute(ctx, workItemCommentListArgs{
 		Connection:   &Connection{Name: wi.ConnectionName},
 		IssueKeyOrID: wi.Key,
 		CommentIDs:   commentIDs,
@@ -505,9 +490,7 @@ func (wi *WorkItem) executeWorkItemCommentList(ctx workflow.Context, commentIDs,
 }
 
 func (wi *WorkItem) executeWorkItemChangeLog(ctx workflow.Context, startAt, pageSize int) (*workItemChangeLogResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemChangeLogArgs, workItemChangeLogResult](
-		ModuleName, ActivityWorkItemChangeLog, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemChangeLogArgs{
+	return workItemChangeLogActivity.Execute(ctx, workItemChangeLogArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -518,9 +501,7 @@ func (wi *WorkItem) executeWorkItemChangeLog(ctx workflow.Context, startAt, page
 }
 
 func (wi *WorkItem) executeWorkItemProperties(ctx workflow.Context, since time.Time, participation []string) (*workItemPropertiesResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemPropertiesArgs, workItemPropertiesResult](
-		ModuleName, ActivityWorkItemProperties, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemPropertiesArgs{
+	return workItemPropertiesActivity.Execute(ctx, workItemPropertiesArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -531,9 +512,7 @@ func (wi *WorkItem) executeWorkItemProperties(ctx workflow.Context, since time.T
 }
 
 func (wi *WorkItem) executeWorkItemSetProperty(ctx workflow.Context, key string, value interface{}) (*workItemSetpropertyResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemSetPropertyArgs, workItemSetpropertyResult](
-		ModuleName, ActivityWorkItemSetProperty, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemSetPropertyArgs{
+	return workItemSetPropertyActivity.Execute(ctx, workItemSetPropertyArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -544,9 +523,7 @@ func (wi *WorkItem) executeWorkItemSetProperty(ctx workflow.Context, key string,
 }
 
 func (wi *WorkItem) executeWorkItemRemoteLinkGet(ctx workflow.Context, remoteLinkID string) (*workItemRemoteLinkGetResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemRemoteLinkGetArgs, workItemRemoteLinkGetResult](
-		ModuleName, ActivityWorkItemGetRemoteLink, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemRemoteLinkGetArgs{
+	return workItemRemoteLinkGetActivity.Execute(ctx, workItemRemoteLinkGetArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -556,9 +533,7 @@ func (wi *WorkItem) executeWorkItemRemoteLinkGet(ctx workflow.Context, remoteLin
 }
 
 func (wi *WorkItem) executeWorkItemRemoteLinkUpdate(ctx workflow.Context, remoteLink *models.RemoteLinkScheme) (*workItemRemoteLinkUpdateResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemRemoteLinkUpdateArgs, workItemRemoteLinkUpdateResult](
-		ModuleName, ActivityWorkItemRemoteLinkUpdate, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemRemoteLinkUpdateArgs{
+	return workItemRemoteLinkUpdateActivity.Execute(ctx, workItemRemoteLinkUpdateArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,
@@ -568,9 +543,7 @@ func (wi *WorkItem) executeWorkItemRemoteLinkUpdate(ctx workflow.Context, remote
 }
 
 func (wi *WorkItem) executeWorkItemTransition(ctx workflow.Context, transition *models.IssueTransitionScheme) (*workItemTransitionResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemTransitionArgs, workItemTransitionResult](
-		ModuleName, ActivityWorkItemTransition, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemTransitionArgs{
+	return workItemTransitionActivity.Execute(ctx, workItemTransitionArgs{
 		workItemArgs: workItemArgs{
 			Connection: &Connection{Name: wi.ConnectionName},
 			WorkItem:   wi,

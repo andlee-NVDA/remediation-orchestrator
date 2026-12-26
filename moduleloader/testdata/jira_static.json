@@ -1,0 +1,13 @@
+{"events":[
+{"eventId":"1","eventType":"EVENT_TYPE_WORKFLOW_EXECUTION_STARTED","workflowExecutionStartedEventAttributes":{"workflowType":{"name":"probe/run"},"taskQueue":{"name":"probestatic"}}},
+{"eventId":"2","eventType":"EVENT_TYPE_WORKFLOW_TASK_SCHEDULED","workflowTaskScheduledEventAttributes":{"startToCloseTimeout":"10s"}},
+{"eventId":"3","eventType":"EVENT_TYPE_WORKFLOW_TASK_STARTED","workflowTaskStartedEventAttributes":{"scheduledEventId":"2"}},
+{"eventId":"4","eventType":"EVENT_TYPE_WORKFLOW_TASK_COMPLETED","workflowTaskCompletedEventAttributes":{"scheduledEventId":"2","startedEventId":"3"}},
+{"eventId":"5","eventType":"EVENT_TYPE_ACTIVITY_TASK_SCHEDULED","activityTaskScheduledEventAttributes":{"startToCloseTimeout":"60s","workflowTaskCompletedEventId":"4","activityId":"5","activityType":{"name":"jira/search_multiple"},"input":{"payloads":[{"metadata":{"encoding":"anNvbi9wbGFpbg=="},"data":"eyJDb25uZWN0aW9uIjp7Ik5hbWUiOiJleGFtcGxlIiwiUHVibGljUm9sZXMiOm51bGx9LCJKUUwiOiJwcm9qZWN0ID0gVEVTVCJ9"}]},"scheduleToCloseTimeout":"1800s","retryPolicy":{"initialInterval":"5s","backoffCoefficient":1.8,"maximumInterval":"600s"},"taskQueue":{"name":"probestatic"}}},
+{"eventId":"6","eventType":"EVENT_TYPE_ACTIVITY_TASK_STARTED","activityTaskStartedEventAttributes":{"scheduledEventId":"5"}},
+{"eventId":"7","eventType":"EVENT_TYPE_ACTIVITY_TASK_COMPLETED","activityTaskCompletedEventAttributes":{"scheduledEventId":"5","startedEventId":"6","result":{"payloads":[{"metadata":{"encoding":"anNvbi9wbGFpbg=="},"data":"eyJXb3JrSXRlbXMiOlt7ImNvbm5lY3Rpb25fbmFtZSI6ImV4YW1wbGUiLCJrZXkiOiJURVNULTEiLCJpZCI6IjEifV19"}]}}},
+{"eventId":"8","eventType":"EVENT_TYPE_WORKFLOW_TASK_SCHEDULED","workflowTaskScheduledEventAttributes":{"startToCloseTimeout":"10s"}},
+{"eventId":"9","eventType":"EVENT_TYPE_WORKFLOW_TASK_STARTED","workflowTaskStartedEventAttributes":{"scheduledEventId":"8"}},
+{"eventId":"10","eventType":"EVENT_TYPE_WORKFLOW_TASK_COMPLETED","workflowTaskCompletedEventAttributes":{"scheduledEventId":"8","startedEventId":"9"}},
+{"eventId":"11","eventType":"EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED","workflowExecutionCompletedEventAttributes":{"workflowTaskCompletedEventId":"10"}}
+]}
