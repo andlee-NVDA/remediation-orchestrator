@@ -124,8 +124,8 @@ func TestResolveRuntime(t *testing.T) {
 				}
 				if !tc.static {
 					info, ok := tenant.WorkflowTenantInfoFromContext(ctx)
-					if !ok || info.ConfigRef != ref || info.ConfigTOML != "tenant config" {
-						return fmt.Errorf("tenant configuration missing from workflow context")
+					if !ok || info.ConfigRef != ref || info.TenantID == "" {
+						return fmt.Errorf("tenant identity or config reference missing from workflow context")
 					}
 				}
 				return nil

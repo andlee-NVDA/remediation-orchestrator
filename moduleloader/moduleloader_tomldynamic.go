@@ -895,9 +895,8 @@ func DynamicWorkflowDefinition(infra ModuleInfra, opts ...DynamicDefinitionOptio
 		}
 
 		ctx = tenant.WithWorkflowTenantInfo(ctx, tenant.WorkflowTenantInfo{
-			TenantID:   tenantID,
-			ConfigRef:  cfgResult.ConfigRef,
-			ConfigTOML: cfgResult.ConfigTOML,
+			TenantID:  tenantID,
+			ConfigRef: cfgResult.ConfigRef,
 		})
 
 		parsed, err := NewConfigFromTOMLForWorkflow(cfgResult.ConfigTOML)
