@@ -165,6 +165,7 @@ func init() {
 
 func TestFindsRegistrationWithTypeArguments(t *testing.T) {
 	for name, call := range map[string]string{
+		"spec literal":       `modules.Register("alpha", modules.Spec[*ModuleConfig]{})`,
 		"one type argument":  `modules.RegisterConstruct[ModuleConfig]("alpha", construct)`,
 		"two type arguments": `modules.RegisterConstruct[ModuleConfig, *ModuleConfig]("alpha", construct)`,
 	} {

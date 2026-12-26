@@ -324,14 +324,16 @@ func registrationCall(call *ast.CallExpr, local string) (string, bool) {
 
 // configPackage returns the directory of the package that declares the
 // ModuleConfig a registration builds, read from the pointer type of the
-// constructor's first parameter. constructorcheck accepts only a function
-// literal or a function declared in the registering package, and both carry
-// that parameter in syntax.
+// constructor's first parameter or the config type argument of a Spec literal.
 func (t Tree) configPackage(f *sourceFile, call *ast.CallExpr, funcs map[string]map[string]funcDecl) (string, bool) {
 	if len(call.Args) < 2 {
 		return "", false
 	}
 	switch c := ast.Unparen(call.Args[1]).(type) {
+	case *ast.CompositeLit:
+		if spec, ok := c.Type.(*ast.IndexExpr); ok {
+			return t.typeDir(f, spec.Index)
+		}
 	case *ast.FuncLit:
 		return t.firstParamDir(f, c.Type)
 	case *ast.Ident:
@@ -418,7 +420,7 @@ func (t Tree) checkLists(packages map[string]bool, registered map[string]string,
 		if _, listed := t.NotModules[p]; listed {
 			continue
 		}
-		add(dir, "declares ModuleConfig but nothing registers it. Call modules.RegisterConstruct from func init in this package, then run `bazel run //tools/moduleaudit`. If it is not a module, add it to notModules in tools/moduleaudit/lists.go with the reason.")
+		add(dir, "declares ModuleConfig but nothing registers it. Call modules.Register or modules.RegisterConstruct from func init in this package, then run `bazel run //tools/moduleaudit`. If it is not a module, add it to notModules in tools/moduleaudit/lists.go with the reason.")
 	}
 }
 

@@ -233,9 +233,8 @@ func (wr *WorkflowRunner) ResolveRuntime(ctx workflow.Context, ref tenant.Config
 		return ctx, nil, fmt.Errorf("failed to get dynamic config: %w", err)
 	}
 	ctx = tenant.WithWorkflowTenantInfo(ctx, tenant.WorkflowTenantInfo{
-		TenantID:   tenantID,
-		ConfigRef:  ref,
-		ConfigTOML: result.ConfigTOML,
+		TenantID:  tenantID,
+		ConfigRef: ref,
 	})
 	rt := wr.Runtime
 	defaultTenantIDs := []string{tenant.DefaultTenantID, tenant.DefaultTenantUUID.String(), ""}
@@ -525,9 +524,8 @@ func (wr *WorkflowRunner) GetScriptWorkflowDefinition() func(ctx workflow.Contex
 					}
 
 					ctx = tenant.WithWorkflowTenantInfo(ctx, tenant.WorkflowTenantInfo{
-						TenantID:   tenantID,
-						ConfigRef:  args.ConfigRef,
-						ConfigTOML: result.ConfigTOML,
+						TenantID:  tenantID,
+						ConfigRef: args.ConfigRef,
 					})
 
 					defaultTenantIDs := []string{tenant.DefaultTenantID, tenant.DefaultTenantUUID.String(), ""}

@@ -60,10 +60,10 @@ type ModuleRegistration struct {
 	// tenant configuration. They start even when this module is tenant-only.
 	GlobalPersistentWorkflows []temporalutil.PersistentWorkflowSpec
 
-	// construct builds the module for both loaders, and newConfig returns the
-	// empty config they decode its table into. Only RegisterConstruct sets
-	// them, together, so the config type is checked.
+	// Register and RegisterConstruct install a config factory together with
+	// the matching spec or legacy constructor.
 	construct Constructor
+	spec      *Spec[ModuleConfig]
 	newConfig func() ModuleConfig
 
 	// onboard records a RegisterModuleDescriptor call, a module's one opt-in
@@ -89,7 +89,7 @@ var (
 // module's init.
 func RegisterModuleDescriptor(name string, reg ModuleRegistration) {
 	existing := moduleRegistry[name]
-	reg.construct, reg.newConfig = existing.construct, existing.newConfig
+	reg.construct, reg.spec, reg.newConfig = existing.construct, existing.spec, existing.newConfig
 	reg.onboard = true
 	putRegistration(name, reg)
 }
