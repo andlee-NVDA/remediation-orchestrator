@@ -252,7 +252,9 @@ func (a *moduleScheduleSyncActivities) loadTenantModules(ctx context.Context, ar
 
 	parsedOpts := parseDynamicDefinitionOptions(a.opts...)
 	// Reconciliation only needs module definitions; real infra is already owned by the static load.
-	l := modules.NewLoader(moduleSpecs(parsed, NoopModuleInfra(), parsedOpts.additionalSpecs...)...)
+	infra := NoopModuleInfra()
+	infra.build = admissionOnly
+	l := modules.NewLoader(moduleSpecs(parsed, infra, parsedOpts.additionalSpecs...)...)
 	loaded, err := l.LoadAll()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load modules for tenant %s: %w", args.TenantUUID, err)

@@ -141,6 +141,8 @@ type ModuleSpec struct {
 	// LoadIfConfigured reads it, so a dependent can tell an absent provider
 	// from a broken one.
 	Configured bool
+	// Split modules have no configured instance for legacy dependencies.
+	Split bool
 }
 
 // Has reports whether a spec is registered under name. Callers resolving a
@@ -152,6 +154,20 @@ func (l *Loader) Has(name string) bool {
 }
 
 func (l *Loader) LoadByName(name string) (ModuleFeatures, error) {
+	if l.specByName[name].Split {
+		return ModuleFeatures{}, fmt.Errorf("module wiring: %q uses modules.Register and cannot be loaded as a legacy dependency", name)
+	}
+	return l.require(name)
+}
+
+// RequireLoaded reports a missing or skipped module without requesting a
+// legacy dependency instance.
+func (l *Loader) RequireLoaded(name string) error {
+	_, err := l.require(name)
+	return err
+}
+
+func (l *Loader) require(name string) (ModuleFeatures, error) {
 	features, loaded, err := l.ensureLoaded(name, true)
 	if err != nil {
 		return ModuleFeatures{}, err
@@ -283,7 +299,7 @@ func LoadConfiguredNamed[M scriptrt.Module](l *Loader, infra Infra, setting, nam
 // absent.
 func LoadIfConfigured[M scriptrt.Module](l *Loader, name string) (M, bool, error) {
 	var zero M
-	if spec, ok := l.specByName[name]; !ok || !spec.Configured {
+	if spec, ok := l.specByName[name]; !ok || (!spec.Split && !spec.Configured) {
 		return zero, false, nil
 	}
 	mod, err := LoadDependency[M](l, name)

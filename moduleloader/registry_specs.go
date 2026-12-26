@@ -61,7 +61,19 @@ func registryModuleSpec(r modules.Registered) ModuleSpecConstructor {
 		}
 		platform := infra.Infra
 		platform.Config = parsed.moduleConfig
-		return r.Construct(cfg, l, platform, w)
+		if r.Spec == nil {
+			return r.Construct(cfg, l, platform, w)
+		}
+		if infra.build == admissionOnly {
+			return nil, nil
+		}
+		if infra.build == withActivities && r.Spec.Activities != nil {
+			platform.Core = nil
+			if err := r.Spec.Activities(cfg, platform, w); err != nil {
+				return nil, err
+			}
+		}
+		return r.Spec.Starlark.Module(), nil
 	})
 }
 
@@ -72,9 +84,11 @@ func registrySpecs(parsed *ParsedTOMLConfig, infra ModuleInfra) []modules.Module
 	specs := make([]modules.ModuleSpec, 0, len(regs))
 	for _, r := range regs {
 		if construct, ok := infra.constructors[r.Name]; ok {
-			r.Construct = construct
+			r.Construct, r.Spec = construct, nil
 		}
-		specs = append(specs, registryModuleSpec(r)(parsed, infra))
+		spec := registryModuleSpec(r)(parsed, infra)
+		spec.Split = r.Spec != nil
+		specs = append(specs, spec)
 	}
 	return specs
 }

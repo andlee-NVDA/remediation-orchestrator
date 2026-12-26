@@ -5,14 +5,22 @@ package kv
 
 import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 )
 
 func init() {
 	// An empty registration offers kv in onboarding.
 	modules.RegisterModuleDescriptor("kv", modules.ModuleRegistration{})
-	modules.RegisterConstruct("kv", func(_ *ModuleConfig, _ *modules.Loader, infra modules.Infra, w worker.Worker) (scriptrt.Module, error) {
-		return NewModule(w, infra.Pool), nil
+	modules.Register("kv", modules.Spec[*ModuleConfig]{
+		Starlark: kvStarlark,
+		Activities: func(_ *ModuleConfig, infra modules.Infra, w worker.ActivityRegistrar) error {
+			a := NewActivities(infra.Pool)
+			get.Register(w, a.Get)
+			exists.Register(w, a.Exists)
+			set.Register(w, a.Set)
+			deleteKey.Register(w, a.Delete)
+			list.Register(w, a.List)
+			return nil
+		},
 	})
 }

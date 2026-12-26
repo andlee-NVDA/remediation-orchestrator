@@ -70,14 +70,24 @@ type ModuleInfra struct {
 	tenantID string
 	// Construction-only dependencies tests inject; see ModuleLoadOption.
 	constructors map[string]modules.Constructor
+	build        moduleBuild
 }
+
+// Only activity dispatch and static startup opt into configured callbacks.
+type moduleBuild int
+
+const (
+	starlarkOnly moduleBuild = iota
+	withActivities
+	admissionOnly
+)
 
 // NoopModuleInfra returns a ModuleInfra with safe defaults for fields that are
 // unavailable inside a workflow context. Modules constructed with this infra
 // produce valid starlark bindings; actual work is dispatched via activities to
 // the Temporal worker where real infra is available.
 func NoopModuleInfra() ModuleInfra {
-	infra := ModuleInfra{Infra: modules.NoopInfra()}
+	infra := ModuleInfra{Infra: modules.NoopInfra(), build: starlarkOnly}
 	infra.MetadataOnly = true
 	return infra
 }
@@ -514,7 +524,9 @@ func BuildUIRegistryFromTOML(configTOML string, opts ...DynamicDefinitionOption)
 	}
 
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
-	l := modules.NewLoader(moduleSpecs(parsed, NoopModuleInfra(), parsedOpts.additionalSpecs...)...)
+	infra := NoopModuleInfra()
+	infra.build = admissionOnly
+	l := modules.NewLoader(moduleSpecs(parsed, infra, parsedOpts.additionalSpecs...)...)
 	loaded, err := l.LoadAll()
 	if err != nil {
 		return nil, err
@@ -706,6 +718,7 @@ func buildDynamicActivity(tenantConfigID, configTOML string, infra ModuleInfra, 
 		)
 	}
 
+	infra.build = withActivities
 	_, featuresByName, err := constructRuntimeFromParsedTOML(infra.Logger, parsed, infra, additionalSpecs...)
 	if err != nil {
 		return nil, temporal.NewNonRetryableApplicationError(
