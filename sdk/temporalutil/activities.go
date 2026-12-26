@@ -34,6 +34,37 @@ var DefaultSlowTimeout = Timeout{
 	// HeartbeatTimeout: 0, // Explicitly no heartbeat by default
 }
 
+// Activity declares the workflow side of a Temporal activity independently of
+// the worker and the configured implementation.
+type Activity[I, O any] struct {
+	name    string
+	timeout Timeout
+	options []ActivityOption
+}
+
+func DefineActivity[I, O any](module, name string, timeout Timeout, opts ...ActivityOption) Activity[I, O] {
+	return Activity[I, O]{name: module + "/" + name, timeout: timeout, options: opts}
+}
+
+func (a Activity[I, O]) Register(w worker.ActivityRegistrar, fn func(context.Context, I) (*O, error)) {
+	w.RegisterActivity(a.name, fn)
+}
+
+func (a Activity[I, O]) Execute(ctx workflow.Context, in I, opts ...ActivityOption) Future[O] {
+	options := workflow.ActivityOptions{
+		StartToCloseTimeout:    a.timeout.StartToClose,
+		ScheduleToCloseTimeout: a.timeout.ScheduleToClose,
+		HeartbeatTimeout:       a.timeout.HeartbeatTimeout,
+	}
+	for _, layer := range [][]ActivityOption{defaultOptions, a.options, opts} {
+		for _, apply := range layer {
+			apply(&options)
+		}
+	}
+	ctx = workflow.WithActivityOptions(ctx, options)
+	return Future[O]{workflow.ExecuteActivity(ctx, a.name, in)}
+}
+
 // RegisterActivity is a wrapper for the default `worker.RegisterActivity` provided by the Temporal SDK. By
 // using this wrapper, the ergonomics of executing an activity is far better, because there is full type-safety
 // provided, and there is no need to keep track of the string name of the activity.
@@ -54,33 +85,15 @@ var DefaultSlowTimeout = Timeout{
 // The options parameter at registration time sets default options. The returned ExecuteActivityFunc also accepts
 // optional ActivityOption parameters at execution time, which will override the registration-time options.
 func RegisterActivity[I, O any](
-	worker worker.Worker,
+	worker worker.ActivityRegistrar,
 	moduleName, activityName string,
 	activityFunc func(ctx context.Context, i I) (*O, error),
 	timeout Timeout,
 	options ...ActivityOption,
 ) ExecuteActivityFunc[I, O] {
-	fullActivityName := fmt.Sprintf("%s/%s", moduleName, activityName)
-	worker.RegisterActivity(fullActivityName, activityFunc)
-
-	return func(ctx workflow.Context, i I, executionOptions ...ActivityOption) Future[O] {
-		activityOptions := workflow.ActivityOptions{
-			StartToCloseTimeout:    timeout.StartToClose,
-			ScheduleToCloseTimeout: timeout.ScheduleToClose,
-			HeartbeatTimeout:       timeout.HeartbeatTimeout,
-		}
-
-		// apply options in order: defaults, registration-time options, execution-time options
-		// later options override earlier ones
-		allOptions := append(defaultOptions, options...)
-		allOptions = append(allOptions, executionOptions...)
-		for _, option := range allOptions {
-			option(&activityOptions)
-		}
-
-		ctx = workflow.WithActivityOptions(ctx, activityOptions)
-		return Future[O]{workflow.ExecuteActivity(ctx, fullActivityName, i)}
-	}
+	a := DefineActivity[I, O](moduleName, activityName, timeout, options...)
+	a.Register(worker, activityFunc)
+	return a.Execute
 }
 
 // NewExecuteActivityFunc is a convenience function that allows type-safe activity execution
@@ -96,26 +109,7 @@ func NewExecuteActivityFunc[I, O any](
 	timeout Timeout,
 	registrationOptions ...ActivityOption,
 ) ExecuteActivityFunc[I, O] {
-	fullActivityName := fmt.Sprintf("%s/%s", moduleName, activityName)
-
-	return func(ctx workflow.Context, i I, executionOptions ...ActivityOption) Future[O] {
-		activityOptions := workflow.ActivityOptions{
-			StartToCloseTimeout:    timeout.StartToClose,
-			ScheduleToCloseTimeout: timeout.ScheduleToClose,
-			HeartbeatTimeout:       timeout.HeartbeatTimeout,
-		}
-
-		// Apply options in order: defaults, registration-time, execution-time.
-		// Later options override earlier ones.
-		allOptions := append(defaultOptions, registrationOptions...)
-		allOptions = append(allOptions, executionOptions...)
-		for _, option := range allOptions {
-			option(&activityOptions)
-		}
-
-		ctx = workflow.WithActivityOptions(ctx, activityOptions)
-		return Future[O]{workflow.ExecuteActivity(ctx, fullActivityName, i)}
-	}
+	return DefineActivity[I, O](moduleName, activityName, timeout, registrationOptions...).Execute
 }
 
 // RenameActivity dispatches to oldFn for workflow histories from before the
@@ -147,7 +141,7 @@ type RenameModule struct {
 // canonical Temporal module names and returns an ExecuteActivityFunc that
 // dispatches by workflow.GetVersion via RenameActivity.
 func RegisterRenamedActivity[I, O any](
-	worker worker.Worker,
+	worker worker.ActivityRegistrar,
 	m RenameModule,
 	activityName string,
 	activityFunc func(ctx context.Context, i I) (*O, error),
