@@ -755,7 +755,7 @@ func realMain(ctx context.Context, logger *slog.Logger, logHandler *loglevels.Ha
 		tenantManager,
 		pgxStore,
 		rt,
-		staticModuleLoadResult.Modules,
+		staticModuleLoadResult,
 		tenantWorkflowExecutor,
 		maestro.MaterializedViewManager,
 		maestroConfig.EnableDynamicModules,

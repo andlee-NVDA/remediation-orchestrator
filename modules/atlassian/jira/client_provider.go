@@ -50,10 +50,18 @@ func copyConnectionConfig(config *ConnectionConfig) *ConnectionConfig {
 	return &configCopy
 }
 
-func (p *jiraClientProvider) Client(ctx context.Context, name string) (*connectionImpl, error) {
+func (p *jiraClientProvider) entry(name string) (*jiraClientEntry, error) {
 	entry, ok := p.entries[name]
 	if !ok {
 		return nil, fmt.Errorf("connection %q not found", name)
+	}
+	return entry, nil
+}
+
+func (p *jiraClientProvider) Client(ctx context.Context, name string) (*connectionImpl, error) {
+	entry, err := p.entry(name)
+	if err != nil {
+		return nil, err
 	}
 
 	entry.mu.Lock()

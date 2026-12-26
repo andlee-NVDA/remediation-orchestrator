@@ -79,6 +79,7 @@ go_test(
     name = "moduleloader_test",
     srcs = [
         "dynamic_http_mux_cache_test.go",
+        "jira_test.go",
         "runtime_cache_test.go",
         "split_test.go",
     ],
@@ -87,9 +88,12 @@ go_test(
     deps = [
         "//modules",
         "//modules/akamai",
+        "//modules/atlassian/jira",
         "//modules/kv",
         "//sdk/core",
         "//sdk/scriptrt",
+        "//sdk/store/mockstore",
+        "//sdk/temporaltest",
         "//sdk/tenant",
         "//sdk/worker",
         "//sdk/worker/workertest",
@@ -98,6 +102,7 @@ go_test(
         "@com_github_neilotoole_slogt//:slogt",
         "@io_temporal_go_api//history/v1:history",
         "@io_temporal_go_sdk//activity",
+        "@io_temporal_go_sdk//client",
         "@io_temporal_go_sdk//converter",
         "@io_temporal_go_sdk//interceptor",
         "@io_temporal_go_sdk//log",

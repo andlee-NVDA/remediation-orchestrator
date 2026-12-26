@@ -23,6 +23,16 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 )
 
+var (
+	smGetServiceDeskActivity           = temporalutil.DefineActivity[smGetServiceDeskArgs, smGetServiceDeskResult](ModuleName, ActivitySMGetServiceDesk, temporalutil.DefaultFastTimeout)
+	smGetRequestTypeActivity           = temporalutil.DefineActivity[smGetRequestTypeArgs, smGetRequestTypeResult](ModuleName, ActivitySMGetRequestType, temporalutil.DefaultFastTimeout)
+	smGetCustomerRequestActivity       = temporalutil.DefineActivity[smGetCustomerRequestArgs, smGetCustomerRequestResult](ModuleName, ActivitySMGetCustomerRequest, temporalutil.DefaultFastTimeout)
+	smGetCustomerRequestStatusActivity = temporalutil.DefineActivity[smGetCustomerRequestStatusArgs, smGetCustomerRequestStatusResult](ModuleName, ActivitySMGetCustomerRequestStatus, temporalutil.DefaultFastTimeout)
+	smRequestTypePageActivity          = temporalutil.DefineActivity[smRequestTypePageArgs, smRequestTypePageResult](ModuleName, ActivitySMRequestTypePage, temporalutil.DefaultFastTimeout)
+	smQueryFieldDefinitionsActivity    = temporalutil.DefineActivity[smQueryFieldDefinitionsArgs, smQueryFieldDefinitionsResult](ModuleName, ActivitySMQueryFieldDefinitions, temporalutil.DefaultFastTimeout)
+	smCreateRequestActivity            = temporalutil.DefineActivity[smCreateRequestArgs, smCreateRequestResult](ModuleName, ActivitySMCreateRequest, temporalutil.DefaultFastTimeout)
+)
+
 const (
 	ActivitySMGetServiceDesk           = "sm.get_service_desk"
 	ActivitySMGetRequestType           = "sm.get_request_type"
@@ -120,18 +130,14 @@ type (
 )
 
 func executeSMGetServiceDesk(ctx workflow.Context, connectionName, keyOrID string) (*smGetServiceDeskResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[smGetServiceDeskArgs, smGetServiceDeskResult](
-		ModuleName, ActivitySMGetServiceDesk, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, smGetServiceDeskArgs{
+	return smGetServiceDeskActivity.Execute(ctx, smGetServiceDeskArgs{
 		ConnectionName: connectionName,
 		KeyOrID:        keyOrID,
 	}).Get(ctx)
 }
 
 func executeSMGetRequestType(ctx workflow.Context, connectionName, serviceDeskID, requestTypeID string) (*smGetRequestTypeResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[smGetRequestTypeArgs, smGetRequestTypeResult](
-		ModuleName, ActivitySMGetRequestType, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, smGetRequestTypeArgs{
+	return smGetRequestTypeActivity.Execute(ctx, smGetRequestTypeArgs{
 		ConnectionName: connectionName,
 		ServiceDeskID:  serviceDeskID,
 		RequestTypeID:  requestTypeID,
@@ -139,18 +145,14 @@ func executeSMGetRequestType(ctx workflow.Context, connectionName, serviceDeskID
 }
 
 func executeSMGetCustomerRequest(ctx workflow.Context, connectionName, issueKeyOrID string) (*smGetCustomerRequestResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[smGetCustomerRequestArgs, smGetCustomerRequestResult](
-		ModuleName, ActivitySMGetCustomerRequest, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, smGetCustomerRequestArgs{
+	return smGetCustomerRequestActivity.Execute(ctx, smGetCustomerRequestArgs{
 		ConnectionName: connectionName,
 		IssueKeyOrID:   issueKeyOrID,
 	}).Get(ctx)
 }
 
 func executeSMRequestTypePage(ctx workflow.Context, connectionName, serviceDeskID string, startAt, pageSize int) (*smRequestTypePageResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[smRequestTypePageArgs, smRequestTypePageResult](
-		ModuleName, ActivitySMRequestTypePage, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, smRequestTypePageArgs{
+	return smRequestTypePageActivity.Execute(ctx, smRequestTypePageArgs{
 		ConnectionName: connectionName,
 		ServiceDeskID:  serviceDeskID,
 		StartAt:        startAt,
@@ -178,9 +180,7 @@ func getAllRequestTypes(ctx workflow.Context, connectionName, serviceDeskID stri
 }
 
 func executeSMQueryFieldDefinitions(ctx workflow.Context, connectionName, serviceDeskID, requestTypeID string) ([]*models.RequestTypeFieldScheme, error) {
-	fn := temporalutil.NewExecuteActivityFunc[smQueryFieldDefinitionsArgs, smQueryFieldDefinitionsResult](
-		ModuleName, ActivitySMQueryFieldDefinitions, nil, temporalutil.DefaultFastTimeout)
-	result, err := fn(ctx, smQueryFieldDefinitionsArgs{
+	result, err := smQueryFieldDefinitionsActivity.Execute(ctx, smQueryFieldDefinitionsArgs{
 		ConnectionName: connectionName,
 		ServiceDeskID:  serviceDeskID,
 		RequestTypeID:  requestTypeID,
@@ -192,9 +192,7 @@ func executeSMQueryFieldDefinitions(ctx workflow.Context, connectionName, servic
 }
 
 func executeSMCreateRequest(ctx workflow.Context, connectionName string, payload *models.CreateCustomerRequestPayloadScheme) (*smCreateRequestResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[smCreateRequestArgs, smCreateRequestResult](
-		ModuleName, ActivitySMCreateRequest, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, smCreateRequestArgs{
+	return smCreateRequestActivity.Execute(ctx, smCreateRequestArgs{
 		ConnectionName: connectionName,
 		Payload:        payload,
 	}).Get(ctx)
@@ -321,16 +319,16 @@ func smRevisionValue(rev *messaging.Revision, schema *models.RequestTypeJiraSche
 	return try(messaging.FormatText)
 }
 
-func registerSMActivities(w worker.Worker, configs map[string]*ConnectionConfig) {
+func registerSMActivities(w worker.ActivityRegistrar, clients *jiraClientProvider) {
 	getSMClient := func(ctx context.Context, connName string) (*sm.Client, error) {
-		cfg, ok := configs[connName]
-		if !ok {
-			return nil, fmt.Errorf("connection %q not found", connName)
+		entry, err := clients.entry(connName)
+		if err != nil {
+			return nil, err
 		}
-		return createSMClient(ctx, cfg)
+		return createSMClient(ctx, entry.config)
 	}
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivitySMGetServiceDesk, func(ctx context.Context, args smGetServiceDeskArgs) (*smGetServiceDeskResult, error) {
+	smGetServiceDeskActivity.Register(w, func(ctx context.Context, args smGetServiceDeskArgs) (*smGetServiceDeskResult, error) {
 		client, err := getSMClient(ctx, args.ConnectionName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create SM client: %w", err)
@@ -345,9 +343,9 @@ func registerSMActivities(w worker.Worker, configs map[string]*ConnectionConfig)
 			ProjectKey:    scheme.ProjectKey,
 			ProjectName:   scheme.ProjectName,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivitySMGetRequestType, func(ctx context.Context, args smGetRequestTypeArgs) (*smGetRequestTypeResult, error) {
+	smGetRequestTypeActivity.Register(w, func(ctx context.Context, args smGetRequestTypeArgs) (*smGetRequestTypeResult, error) {
 		client, err := getSMClient(ctx, args.ConnectionName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create SM client: %w", err)
@@ -366,9 +364,9 @@ func registerSMActivities(w worker.Worker, configs map[string]*ConnectionConfig)
 			Description: scheme.Description,
 			IssueTypeID: scheme.IssueTypeID,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivitySMGetCustomerRequest, func(ctx context.Context, args smGetCustomerRequestArgs) (*smGetCustomerRequestResult, error) {
+	smGetCustomerRequestActivity.Register(w, func(ctx context.Context, args smGetCustomerRequestArgs) (*smGetCustomerRequestResult, error) {
 		client, err := getSMClient(ctx, args.ConnectionName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create SM client: %w", err)
@@ -386,9 +384,9 @@ func registerSMActivities(w worker.Worker, configs map[string]*ConnectionConfig)
 			RequestTypeName:        req.RequestType.Name,
 			RequestTypeDescription: req.RequestType.Description,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivitySMGetCustomerRequestStatus, func(ctx context.Context, args smGetCustomerRequestStatusArgs) (*smGetCustomerRequestStatusResult, error) {
+	smGetCustomerRequestStatusActivity.Register(w, func(ctx context.Context, args smGetCustomerRequestStatusArgs) (*smGetCustomerRequestStatusResult, error) {
 		client, err := getSMClient(ctx, args.ConnectionName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create SM client: %w", err)
@@ -418,9 +416,9 @@ func registerSMActivities(w worker.Worker, configs map[string]*ConnectionConfig)
 			statuses = append(statuses, smStatusHistoryEntry{Status: status.Status, StatusDate: statusDate})
 		}
 		return &smGetCustomerRequestStatusResult{Statuses: statuses, IsLastPage: page.IsLastPage}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivitySMRequestTypePage, func(ctx context.Context, args smRequestTypePageArgs) (*smRequestTypePageResult, error) {
+	smRequestTypePageActivity.Register(w, func(ctx context.Context, args smRequestTypePageArgs) (*smRequestTypePageResult, error) {
 		client, err := getSMClient(ctx, args.ConnectionName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create SM client: %w", err)
@@ -443,9 +441,9 @@ func registerSMActivities(w worker.Worker, configs map[string]*ConnectionConfig)
 			})
 		}
 		return &smRequestTypePageResult{RequestTypes: out, IsLastPage: page.IsLastPage}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivitySMQueryFieldDefinitions, func(ctx context.Context, args smQueryFieldDefinitionsArgs) (*smQueryFieldDefinitionsResult, error) {
+	smQueryFieldDefinitionsActivity.Register(w, func(ctx context.Context, args smQueryFieldDefinitionsArgs) (*smQueryFieldDefinitionsResult, error) {
 		client, err := getSMClient(ctx, args.ConnectionName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create SM client: %w", err)
@@ -459,9 +457,9 @@ func registerSMActivities(w worker.Worker, configs map[string]*ConnectionConfig)
 			return nil, fmt.Errorf("failed to get field definitions for request type %s: %w", args.RequestTypeID, err)
 		}
 		return &smQueryFieldDefinitionsResult{Fields: payload.RequestTypeFields}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivitySMCreateRequest, func(ctx context.Context, args smCreateRequestArgs) (*smCreateRequestResult, error) {
+	smCreateRequestActivity.Register(w, func(ctx context.Context, args smCreateRequestArgs) (*smCreateRequestResult, error) {
 		client, err := getSMClient(ctx, args.ConnectionName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create SM client: %w", err)
@@ -471,7 +469,7 @@ func registerSMActivities(w worker.Worker, configs map[string]*ConnectionConfig)
 			return nil, fmt.Errorf("failed to create customer request: %w", err)
 		}
 		return &smCreateRequestResult{IssueKey: scheme.IssueKey, IssueID: scheme.IssueID}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 }
 
 // createSMClient creates a Jira Service Management API client from connection config.

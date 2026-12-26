@@ -52,7 +52,7 @@ type moduleScheduleSyncActivities struct {
 	w                       worker.Worker
 	store                   store.Store
 	rt                      *scriptrt.Runtime
-	staticModules           *scriptrt.Modules
+	staticModules           []modules.ModuleFeatures
 	tenantWorkflowExecutor  *workflowexec.TenantExecutor
 	materializedViewManager *core.MaterializedViewManager
 	dynamicLoading          bool
@@ -151,62 +151,39 @@ func (a *moduleScheduleSyncActivities) updateModuleSchedules(ctx context.Context
 
 	skipStaleScheduleCleanup := false
 
-	if !isDefault {
-		// Dynamic module
-		loaded, err := a.loadTenantModules(ctx, args)
-		if err != nil {
-			errs = append(errs, err.Error())
+	syncSchedules := func(f modules.ModuleFeatures) {
+		if !a.syncModuleSchedules(ctx, tc, taskQueue, f, args, &desiredScheduleIDs, &updatedScheduleIDs, &errs, a.tenantWorkflowExecutor.CreateOrUpdateSchedule) {
 			skipStaleScheduleCleanup = true
-		} else {
-			// Sync module-provided schedules (ScheduleProvider) from dynamically-loaded modules.
-			for _, features := range loaded {
-				materializedViewDeclarationsForTenant = append(
-					materializedViewDeclarationsForTenant,
-					materializedViewDeclarations(features.Name, features.Module, args)...,
-				)
-				if !a.syncModuleSchedules(ctx, tc, taskQueue, features.Name, features.Module, args, &desiredScheduleIDs, &updatedScheduleIDs, &errs, a.tenantWorkflowExecutor.CreateOrUpdateSchedule) {
-					skipStaleScheduleCleanup = true
-				}
-			}
 		}
-	} else {
-		// Static module only for default tenant
-		for _, name := range a.staticModules.ModuleNames() {
-			mod, ok := a.staticModules.GetModule(name)
-			if !ok {
+	}
+	if isDefault {
+		for _, f := range a.staticModules {
+			if f.IsBuiltin && len(f.Schedules) == 0 {
 				continue
 			}
 			if !a.dynamicLoading {
 				materializedViewDeclarationsForTenant = append(
 					materializedViewDeclarationsForTenant,
-					materializedViewDeclarations(name, mod, args)...,
+					materializedViewDeclarations(f.Name, f.Module, args)...,
 				)
 			}
-			if !a.syncModuleSchedules(ctx, tc, taskQueue, name, mod, args, &desiredScheduleIDs, &updatedScheduleIDs, &errs, a.tenantWorkflowExecutor.CreateOrUpdateSchedule) {
-				skipStaleScheduleCleanup = true
-			}
+			syncSchedules(f)
 		}
-		if a.dynamicLoading {
-			loaded, err := a.loadTenantModules(ctx, args)
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("couldn't load dynamic modules: %v", err))
-				// The desired fallback schedules are unknown; preserve existing ones.
-				skipStaleScheduleCleanup = true
-			} else {
-				for _, features := range loaded {
-					materializedViewDeclarationsForTenant = append(
-						materializedViewDeclarationsForTenant,
-						materializedViewDeclarations(features.Name, features.Module, args)...,
-					)
-					// TEMPORARY WORKAROUND: only explicit opt-ins supply dynamic
-					// schedules for the default tenant. Other providers keep their
-					// existing behavior until general schedule support is fixed.
-					if fallback, ok := features.Module.(defaultTenantScheduleFallback); ok && fallback.DefaultTenantScheduleFallback() {
-						if !a.syncModuleSchedules(ctx, tc, taskQueue, features.Name, features.Module, args, &desiredScheduleIDs, &updatedScheduleIDs, &errs, a.tenantWorkflowExecutor.CreateOrUpdateSchedule) {
-							skipStaleScheduleCleanup = true
-						}
-					}
-				}
+	}
+	if !isDefault || a.dynamicLoading {
+		loaded, err := a.loadTenantModules(ctx, args)
+		if err != nil {
+			// The desired schedules are unknown; preserve existing ones.
+			errs = append(errs, err.Error())
+			skipStaleScheduleCleanup = true
+		}
+		for _, f := range loaded {
+			materializedViewDeclarationsForTenant = append(materializedViewDeclarationsForTenant, materializedViewDeclarations(f.Name, f.Module, args)...)
+			// Split modules declare schedules explicitly. Legacy providers
+			// still need to opt into the default-tenant fallback.
+			fallback, ok := f.Module.(defaultTenantScheduleFallback)
+			if !isDefault || len(f.Schedules) != 0 || (ok && fallback.DefaultTenantScheduleFallback()) {
+				syncSchedules(f)
 			}
 		}
 	}
@@ -254,10 +231,14 @@ func (a *moduleScheduleSyncActivities) loadTenantModules(ctx context.Context, ar
 	// Reconciliation only needs module definitions; real infra is already owned by the static load.
 	infra := NoopModuleInfra()
 	infra.build = admissionOnly
+	infra.scheduleConfigs = make(map[string]modules.ModuleConfig)
 	l := modules.NewLoader(moduleSpecs(parsed, infra, parsedOpts.additionalSpecs...)...)
 	loaded, err := l.LoadAll()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load modules for tenant %s: %w", args.TenantUUID, err)
+	}
+	if len(infra.scheduleConfigs) != 0 {
+		collectSchedules(loaded, infra.scheduleConfigs, a.w.TaskQueue())
 	}
 	// This build leaves placeholders unresolved, so a skip that depends on a
 	// resolved secret shows only in the HTTP mux build's report.
@@ -269,8 +250,8 @@ func (a *moduleScheduleSyncActivities) loadTenantModules(ctx context.Context, ar
 func (a *moduleScheduleSyncActivities) syncModuleSchedules(
 	ctx context.Context,
 	tc client.Client,
-	taskQueue, moduleName string,
-	mod scriptrt.Module,
+	taskQueue string,
+	f modules.ModuleFeatures,
 	args updateModuleSchedulesArgs,
 	desiredScheduleIDs *[]string,
 	updatedScheduleIDs *[]string,
@@ -278,44 +259,46 @@ func (a *moduleScheduleSyncActivities) syncModuleSchedules(
 	createOrUpdate func(context.Context, client.Client, workflowexec.TenantScheduleRequest) (string, error),
 ) bool {
 	cleanupSafe := true
-	if provider, ok := mod.(core.ScheduleProvider); ok {
-		for _, opts := range provider.ScheduleSpecs(taskQueue) {
-			logicalID := opts.ID
-			opts.ID = ""
-			if wfAction, ok := opts.Action.(*client.ScheduleWorkflowAction); ok {
-				action := *wfAction
-				action.ID = ""
-				if args.TenantID != tenant.DefaultTenantID {
-					if workflowName, ok := action.Workflow.(string); ok && workflowName != "" {
-						action.Workflow = dynamicModuleWorkflowName(moduleName, workflowName)
-					}
+	moduleName, schedules := f.Name, f.Schedules
+	if provider, ok := f.Module.(core.ScheduleProvider); ok {
+		schedules = provider.ScheduleSpecs(taskQueue)
+	}
+	for _, opts := range schedules {
+		logicalID := opts.ID
+		opts.ID = ""
+		if wfAction, ok := opts.Action.(*client.ScheduleWorkflowAction); ok {
+			action := *wfAction
+			action.ID = ""
+			if args.TenantID != tenant.DefaultTenantID {
+				if workflowName, ok := action.Workflow.(string); ok && workflowName != "" {
+					action.Workflow = dynamicModuleWorkflowName(moduleName, workflowName)
 				}
-				opts.Action = &action
 			}
-			opts.TypedSearchAttributes = temporal.NewSearchAttributes(
-				temporal.NewSearchAttributeKeyKeyword(core.SearchAttributeCreatedBy).ValueSet(moduleScheduleCreatedByKey),
-			)
-			request := workflowexec.TenantScheduleRequest{
-				ID:       workflowexec.LogicalID(logicalID),
-				ActionID: workflowexec.LogicalID(logicalID),
-				Options:  opts,
-			}
-			physicalID, err := a.tenantWorkflowExecutor.ResolveID(ctx, request.ID)
-			if err != nil {
-				*errs = append(*errs, fmt.Sprintf("couldn't resolve schedule %s for module %s: %v", logicalID, moduleName, err))
-				cleanupSafe = false
-				continue
-			}
-			*desiredScheduleIDs = append(*desiredScheduleIDs, physicalID)
-
-			updatedID, err := createOrUpdate(ctx, tc, request)
-			if err != nil {
-				*errs = append(*errs, fmt.Sprintf("couldn't create/update schedule %s for module %s: %v", physicalID, moduleName, err))
-				cleanupSafe = false
-				continue
-			}
-			*updatedScheduleIDs = append(*updatedScheduleIDs, updatedID)
+			opts.Action = &action
 		}
+		opts.TypedSearchAttributes = temporal.NewSearchAttributes(
+			temporal.NewSearchAttributeKeyKeyword(core.SearchAttributeCreatedBy).ValueSet(moduleScheduleCreatedByKey),
+		)
+		request := workflowexec.TenantScheduleRequest{
+			ID:       workflowexec.LogicalID(logicalID),
+			ActionID: workflowexec.LogicalID(logicalID),
+			Options:  opts,
+		}
+		physicalID, err := a.tenantWorkflowExecutor.ResolveID(ctx, request.ID)
+		if err != nil {
+			*errs = append(*errs, fmt.Sprintf("couldn't resolve schedule %s for module %s: %v", logicalID, moduleName, err))
+			cleanupSafe = false
+			continue
+		}
+		*desiredScheduleIDs = append(*desiredScheduleIDs, physicalID)
+
+		updatedID, err := createOrUpdate(ctx, tc, request)
+		if err != nil {
+			*errs = append(*errs, fmt.Sprintf("couldn't create/update schedule %s for module %s: %v", physicalID, moduleName, err))
+			cleanupSafe = false
+			continue
+		}
+		*updatedScheduleIDs = append(*updatedScheduleIDs, updatedID)
 	}
 	return cleanupSafe
 }
@@ -565,7 +548,7 @@ func RegisterModuleScheduleSync(
 	dcg DynamicConfigGetter,
 	s store.Store,
 	rt *scriptrt.Runtime,
-	staticModules *scriptrt.Modules,
+	staticModules *ModuleLoadResult,
 	tenantWorkflowExecutor *workflowexec.TenantExecutor,
 	materializedViewManager *core.MaterializedViewManager,
 	dynamicLoading bool,
@@ -578,7 +561,7 @@ func RegisterModuleScheduleSync(
 		w:                       w,
 		store:                   s,
 		rt:                      rt,
-		staticModules:           staticModules,
+		staticModules:           staticModules.scheduleModules,
 		tenantWorkflowExecutor:  tenantWorkflowExecutor,
 		materializedViewManager: materializedViewManager,
 		dynamicLoading:          dynamicLoading,

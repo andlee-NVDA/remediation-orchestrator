@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"go.temporal.io/sdk/client"
+
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 )
@@ -116,6 +118,7 @@ type ModuleFeatures struct {
 	Module     scriptrt.Module
 	Activities Activities
 	Workflows  Workflows
+	Schedules  []client.ScheduleOptions
 
 	// IsBuiltin marks a module whose Starlark functions should be exposed at
 	// the top level (e.g. register_workflow) rather than under the module name

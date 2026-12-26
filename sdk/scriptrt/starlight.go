@@ -777,10 +777,10 @@ func marshalStarJSON(value any) ([]byte, error) {
 
 // toStarValue is adapted from starlight/convert.ToValue.
 func toStarValue(rt *Runtime, val reflect.Value) (starlark.Value, error) {
-	return toStarValueWithName(rt, val, "")
+	return toStarValueWithName(rt, val, "", nil)
 }
 
-func toStarValueWithName(rt *Runtime, val reflect.Value, name string) (starlark.Value, error) {
+func toStarValueWithName(rt *Runtime, val reflect.Value, name string, session *Session) (starlark.Value, error) {
 	if !val.IsValid() {
 		return starlark.None, nil
 	}
@@ -801,7 +801,7 @@ func toStarValueWithName(rt *Runtime, val reflect.Value, name string) (starlark.
 			} else if _, isFunction := attr.(StarFn); isFunction {
 				attrName = fmt.Sprintf("(%s).%s", val.Type().String(), k)
 			}
-			starVal, err := attr.ToStarValue(rt, attrName)
+			starVal, err := bindStarValue(rt, session, attr, attrName)
 			if err != nil {
 				return starlark.None, fmt.Errorf("couldn't convert attr %s to starlark value: %w", k, err)
 			}

@@ -74,7 +74,7 @@ type PageServer interface {
 }
 
 // Spec separates the script API and workflow registrations from code that
-// receives the tenant's configuration. Workflows and Schedules are reserved.
+// receives the tenant's configuration.
 type Spec[C ModuleConfig] struct {
 	Starlark   scriptrt.StarlarkDef
 	Workflows  func(WorkflowRegistrar) error
@@ -101,10 +101,12 @@ func Register[V any, C interface {
 	*V
 	ModuleConfig
 }](name string, spec Spec[C]) {
-	if spec.Workflows != nil || spec.Schedules != nil {
-		panic(fmt.Sprintf("modules: %q: workflow and schedule callbacks are not supported yet", name))
+	s := &Spec[ModuleConfig]{Starlark: spec.Starlark, Workflows: spec.Workflows, Requires: spec.Requires}
+	if fn := spec.Schedules; fn != nil {
+		s.Schedules = func(cfg ModuleConfig, env ScheduleEnv) []client.ScheduleOptions {
+			return fn(cfg.(C), env)
+		}
 	}
-	s := &Spec[ModuleConfig]{Starlark: spec.Starlark, Requires: spec.Requires}
 	if fn := spec.Activities; fn != nil {
 		s.Activities = func(cfg ModuleConfig, infra Infra, w worker.ActivityRegistrar) error {
 			typed, ok := cfg.(C)

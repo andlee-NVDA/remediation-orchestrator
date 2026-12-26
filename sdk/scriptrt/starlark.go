@@ -325,10 +325,18 @@ func (s *starFn) ToStarValue(rt *Runtime, name string) (starlark.Value, error) {
 }
 
 func (s *Session) bindValue(val StarValue, name string) (starlark.Value, error) {
-	if fn, ok := val.(*starFn); ok {
-		return fn.bind(s.rt, name, s)
+	return bindStarValue(s.rt, s, val, name)
+}
+
+func bindStarValue(rt *Runtime, session *Session, val StarValue, name string) (starlark.Value, error) {
+	switch v := val.(type) {
+	case *starFn:
+		return v.bind(rt, name, session)
+	case *genericStarValue:
+		return toStarValueWithName(rt, v.value, name, session)
+	default:
+		return val.ToStarValue(rt, name)
 	}
-	return val.ToStarValue(s.rt, name)
 }
 
 func (s *starFn) bind(rt *Runtime, name string, session *Session) (starlark.Value, error) {
@@ -446,7 +454,7 @@ func (s *genericStarValue) Doc() string {
 }
 
 func (s *genericStarValue) ToStarValue(rt *Runtime, name string) (starlark.Value, error) {
-	return toStarValueWithName(rt, s.value, name)
+	return toStarValueWithName(rt, s.value, name, nil)
 }
 
 func (s *genericStarValue) MarshalJSON() ([]byte, error) {

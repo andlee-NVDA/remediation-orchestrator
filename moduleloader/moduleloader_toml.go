@@ -62,8 +62,9 @@ type fileSourceProvider interface {
 
 // ModuleLoadResult holds the output of NewModulesFromParsedTOMLConfig.
 type ModuleLoadResult struct {
-	Modules    *scriptrt.Modules
-	UIRegistry *tenant.UIRegistry
+	scheduleModules []modules.ModuleFeatures
+	Modules         *scriptrt.Modules
+	UIRegistry      *tenant.UIRegistry
 	// MaintenanceModeSetter is wired up here (inside the moduleloader) to avoid
 	// Bazel duplicate-package type-identity issues that break type assertions in main.
 	MaintenanceModeSetter func(ctx context.Context, enabled bool, updatedBy string) error
@@ -192,6 +193,9 @@ func loadStaticModules(parsed *ParsedTOMLConfig, infra ModuleInfra) ([]modules.M
 			return nil, fmt.Errorf("builtin %q did not load: %w", r.Name, err)
 		}
 	}
+	if err = registerWorkflows(loaded, infra); err != nil {
+		return nil, err
+	}
 	return loaded, nil
 }
 
@@ -216,8 +220,11 @@ func NewModulesFromParsedTOMLConfig(
 	w := m.Worker
 	tc := m.Client
 
+	var sources []scriptrt.FileSourceSpec
 	infra := ModuleInfra{
+		scheduleConfigs: make(map[string]modules.ModuleConfig),
 		Infra: modules.Infra{
+			RegisterFileSource:     func(spec scriptrt.FileSourceSpec) { sources = append(sources, spec) },
 			Pool:                   dbPool,
 			Logger:                 logger,
 			Store:                  m.Store,
@@ -242,6 +249,10 @@ func NewModulesFromParsedTOMLConfig(
 
 	registerModuleRoutes(authMux, mods)
 	registerFileSources(mods)
+	for _, spec := range sources {
+		scriptrt.RegisterFileSource(spec.Name, spec.Source)
+	}
+	collectSchedules(loaded, infra.scheduleConfigs, w.TaskQueue())
 
 	// Register materialized view refresh schedules for modules that implement MaterializedViewProvider
 	if dbPool != nil {
@@ -275,6 +286,7 @@ func NewModulesFromParsedTOMLConfig(
 	}
 
 	return &ModuleLoadResult{
+		scheduleModules:       loaded,
 		Modules:               bindings,
 		UIRegistry:            reg,
 		MaintenanceModeSetter: maintenanceModeSetter,

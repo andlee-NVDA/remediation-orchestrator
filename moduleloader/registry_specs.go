@@ -6,6 +6,7 @@ package moduleloader
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
@@ -64,6 +65,9 @@ func registryModuleSpec(r modules.Registered) ModuleSpecConstructor {
 		if r.Spec == nil {
 			return r.Construct(cfg, l, platform, w)
 		}
+		if infra.scheduleConfigs != nil && r.Spec.Schedules != nil {
+			infra.scheduleConfigs[r.Name] = cfg
+		}
 		if infra.build == admissionOnly {
 			return nil, nil
 		}
@@ -75,6 +79,68 @@ func registryModuleSpec(r modules.Registered) ModuleSpecConstructor {
 		}
 		return r.Spec.Starlark.Module(), nil
 	})
+}
+
+// Only successfully loaded modules count. A registered name can still be
+// absent, skipped for this tenant, or disabled because its parent is absent.
+func admitted(loaded []modules.ModuleFeatures) func(string) bool {
+	names := make(map[string]bool, len(loaded))
+	for _, f := range loaded {
+		names[f.Name] = true
+	}
+	return func(name string) bool { return names[name] }
+}
+
+func registerWorkflows(loaded []modules.ModuleFeatures, infra ModuleInfra) error {
+	has := admitted(loaded)
+	for i, f := range loaded {
+		r, ok := modules.LookupConstruct(f.Name)
+		if !ok || r.Spec == nil || r.Spec.Workflows == nil || infra.constructors[f.Name] != nil {
+			continue
+		}
+		var capture *capturingWorker
+		var w worker.Worker
+		if infra.Core != nil {
+			w = infra.Core.Worker
+		} else {
+			capture = newCapturingWorker()
+			w = capture
+		}
+		m := infra.Maestro(w)
+		var invalid error
+		err := r.Spec.Workflows(modules.WorkflowRegistrar{
+			TaskQueue: w.TaskQueue(), Has: has,
+			GetEntrypoints: m.GetEntrypoints, ExecuteWorkflow: m.ExecuteWorkflowFromWorkflow,
+			RegisterWorkflow: func(name string, fn any) {
+				prefix, suffix, qualified := strings.Cut(name, "/")
+				if (qualified && (prefix != f.Name || suffix == "")) || (!qualified && !slices.Contains(r.LegacyWorkflowNames, name)) {
+					invalid = namespaceError("workflow", name, f.Name)
+					return
+				}
+				w.RegisterWorkflow(name, fn)
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("register workflows for %q: %w", f.Name, err)
+		}
+		if invalid != nil {
+			return invalid
+		}
+		if capture != nil {
+			loaded[i].Workflows = modules.NewWorkflows(capture.StrippedWorkflows(f.Name))
+		}
+	}
+	return nil
+}
+
+func collectSchedules(loaded []modules.ModuleFeatures, configs map[string]modules.ModuleConfig, taskQueue string) {
+	env := modules.ScheduleEnv{TaskQueue: taskQueue, Has: admitted(loaded)}
+	for i, f := range loaded {
+		if cfg, ok := configs[f.Name]; ok {
+			r, _ := modules.LookupConstruct(f.Name)
+			loaded[i].Schedules = r.Spec.Schedules(cfg, env)
+		}
+	}
 }
 
 // registrySpecs returns a spec per registered constructor, in registration

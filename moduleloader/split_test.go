@@ -16,6 +16,7 @@ import (
 
 	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/log"
@@ -29,7 +30,6 @@ import (
 	_ "github.com/dsx-ai-factory/remediation-orchestrator/modules/kv"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/core"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker/workertest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
@@ -75,16 +75,43 @@ func TestAkamaiActivityUsesItsOwnConfig(t *testing.T) {
 	}
 }
 
+func TestJiraWorkflowBindings(t *testing.T) {
+	checkSplitModule(t, "jira", `[modules.jira]
+case_jql_polling_interval="11m"
+[modules.jira.connections.alternate]
+url="https://unused.example.org"
+authentication.basic.username="unused"
+authentication.basic.password="unused"`, `jira.open("example").workitems("project = TEST")`,
+		"bad78147a9edd3579950d0665305ffa0071c2b1889ef175ec0e966a4b686229f")
+}
+
+func forbidConfiguredCallbacks(t *testing.T) {
+	for _, name := range []string{"kv", "akamai", "jira"} {
+		r, ok := modules.LookupConstruct(name)
+		if !ok || r.Spec == nil {
+			t.Fatalf("missing spec for %s", name)
+		}
+		original := *r.Spec
+		t.Cleanup(func() { *r.Spec = original })
+		r.Spec.Activities = func(modules.ModuleConfig, modules.Infra, worker.ActivityRegistrar) error {
+			panic("workflow built configured activities for " + name)
+		}
+		r.Spec.Schedules = func(modules.ModuleConfig, modules.ScheduleEnv) []client.ScheduleOptions {
+			panic("workflow built schedules for " + name)
+		}
+	}
+}
+
 func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
-	r, ok := modules.LookupConstruct(name)
-	if !ok || r.Spec == nil {
-		t.Fatalf("missing spec for %s", name)
+	for _, other := range []string{"kv", "akamai", "jira"} {
+		if other != name {
+			config += "\n[modules." + other + "]"
+			if other == "akamai" {
+				config += "\ntoken='unused'"
+			}
+		}
 	}
-	activities := r.Spec.Activities
-	t.Cleanup(func() { r.Spec.Activities = activities })
-	r.Spec.Activities = func(modules.ModuleConfig, modules.Infra, worker.ActivityRegistrar) error {
-		panic("workflow built configured activities")
-	}
+	forbidConfiguredCallbacks(t)
 
 	infra := NoopModuleInfra()
 	rt, features, err := ConstructDocsRuntimeFromTOML(infra.Logger, config)
@@ -108,13 +135,6 @@ func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
 		t.Fatal(err)
 	}
 	if _, err = BuildHTTPMuxFromTOML(infra.Logger, config, infra); err != nil {
-		t.Fatal(err)
-	}
-
-	reader := &heldConfigReader{}
-	reader.current.Store(&tenant.ConfigSnapshot{ConfigTOML: config})
-	sync := moduleScheduleSyncActivities{dcg: reader}
-	if _, err = sync.loadTenantModules(t.Context(), updateModuleSchedulesArgs{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -149,7 +169,13 @@ func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
 		return nil, nil
 	})
 	// Histories recorded with legacy constructors, stripped of worker and server identities.
-	for _, mode := range []string{"static", "dynamic", "dynamic-altered"} {
+	modes := []string{"static", "dynamic", "dynamic-altered"}
+	if name == "jira" {
+		// The poller loads helper.star, matches TEST-1 and dispatches callback
+		// via core/execute_workflow without a live store or worker.
+		modes = append(modes, "poller", "poller-altered")
+	}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			data, err := os.ReadFile("testdata/" + name + "_" + strings.TrimSuffix(mode, "-altered") + ".json")
 			if err != nil {
@@ -162,9 +188,9 @@ func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
 			check := &checkCommand{t: t}
 			for _, e := range h.Events {
 				if a := e.GetActivityTaskScheduledEventAttributes(); a != nil {
-					check.want = a
+					check.want = append(check.want, a)
 				}
-				if a := e.GetActivityTaskCompletedEventAttributes(); mode == "dynamic-altered" && a != nil && check.want.ActivityType.Name == DynamicConfigActivityName {
+				if a := e.GetActivityTaskCompletedEventAttributes(); strings.HasSuffix(mode, "-altered") && a != nil && check.want[len(check.want)-1].ActivityType.Name == DynamicConfigActivityName {
 					a.Result, err = converter.GetDefaultDataConverter().ToPayloads(dynamicConfigActivityResult{ConfigTOML: config + "\n[modules.probe]"})
 					if err != nil {
 						t.Fatal(err)
@@ -183,8 +209,8 @@ func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
 			if err := rp.ReplayWorkflowHistory(log.NewStructuredLogger(slog.Default()), h); err != nil {
 				t.Fatal(err)
 			}
-			if !check.seen {
-				t.Fatal("workflow did not schedule the module activity")
+			if check.seen == 0 || check.seen != len(check.want) {
+				t.Fatalf("replayed %d of %d activity commands", check.seen, len(check.want))
 			}
 		})
 	}
@@ -194,8 +220,8 @@ func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
 type checkCommand struct {
 	interceptor.WorkerInterceptorBase
 	t    *testing.T
-	want *historypb.ActivityTaskScheduledEventAttributes
-	seen bool
+	want []*historypb.ActivityTaskScheduledEventAttributes
+	seen int
 }
 
 func (c *checkCommand) InterceptWorkflow(_ workflow.Context, next interceptor.WorkflowInboundInterceptor) interceptor.WorkflowInboundInterceptor {
@@ -217,18 +243,24 @@ type checkOutbound struct {
 }
 
 func (o *checkOutbound) ExecuteActivity(ctx workflow.Context, name string, args ...any) workflow.Future {
-	if name != DynamicConfigActivityName {
-		c := o.check
-		c.seen = true
-		in, err := converter.GetDefaultDataConverter().ToPayloads(args...)
-		opts := workflow.GetActivityOptions(ctx)
-		if err != nil || name != c.want.ActivityType.Name || len(in.Payloads) != 1 ||
-			!bytes.Equal(in.Payloads[0].Data, c.want.Input.Payloads[0].Data) ||
-			opts.StartToCloseTimeout != c.want.StartToCloseTimeout.AsDuration() ||
-			opts.ScheduleToCloseTimeout != c.want.ScheduleToCloseTimeout.AsDuration() ||
-			opts.RetryPolicy == nil || opts.RetryPolicy.MaximumAttempts != c.want.RetryPolicy.MaximumAttempts {
-			c.t.Errorf("command differs from history: %s %+v options=%+v err=%v", name, args, opts, err)
-		}
+	c := o.check
+	if c.seen >= len(c.want) {
+		c.t.Errorf("unexpected activity %s", name)
+		return o.Next.ExecuteActivity(ctx, name, args...)
+	}
+	want := c.want[c.seen]
+	c.seen++
+	in, err := converter.GetDefaultDataConverter().ToPayloads(args...)
+	opts := workflow.GetActivityOptions(ctx)
+	retry := opts.RetryPolicy
+	if err != nil || name != want.ActivityType.Name || len(in.Payloads) != 1 ||
+		!bytes.Equal(in.Payloads[0].Data, want.Input.Payloads[0].Data) ||
+		opts.StartToCloseTimeout != want.StartToCloseTimeout.AsDuration() ||
+		opts.ScheduleToCloseTimeout != want.ScheduleToCloseTimeout.AsDuration() ||
+		retry == nil || retry.MaximumAttempts != want.RetryPolicy.MaximumAttempts ||
+		(retry.MaximumAttempts != 1 && (retry.InitialInterval != want.RetryPolicy.InitialInterval.AsDuration() ||
+			retry.BackoffCoefficient != want.RetryPolicy.BackoffCoefficient || retry.MaximumInterval != want.RetryPolicy.MaximumInterval.AsDuration())) {
+		c.t.Errorf("command differs from history: %s %+v options=%+v err=%v", name, args, opts, err)
 	}
 	return o.Next.ExecuteActivity(ctx, name, args...)
 }
