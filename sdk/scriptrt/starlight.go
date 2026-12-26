@@ -280,7 +280,7 @@ func (rt *Runtime) logDeprecatedClusterIDArg(thread *starlark.Thread, function, 
 
 // makeStarFnWithKwargs keeps execution separate from binding so accepted
 // signatures share conversion, execution context, and result handling.
-func makeStarFnWithKwargs(rt *Runtime, name string, gofn reflect.Value, requiredParams []ArgType, optionalParams []ArgType, allowedDuringValidation bool) *starlark.Builtin {
+func makeStarFnWithKwargs(rt *Runtime, session *Session, name string, gofn reflect.Value, requiredParams []ArgType, optionalParams []ArgType, allowedDuringValidation bool) *starlark.Builtin {
 	return starlark.NewBuiltin(name, func(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		if isMetadataValidationThread(thread) && !allowedDuringValidation {
 			return starlark.None, fmt.Errorf("%s is not allowed while collecting script metadata", name)
@@ -299,7 +299,7 @@ func makeStarFnWithKwargs(rt *Runtime, name string, gofn reflect.Value, required
 			return starlark.None, err
 		}
 
-		goArguments, err = prependGoFnContext(name, gofn, thread, goArguments)
+		goArguments, err = prependGoFnContext(name, gofn, thread, session, goArguments)
 		if err != nil {
 			return starlark.None, err
 		}
@@ -608,25 +608,22 @@ func toGoFnArguments(functionName string, gofn reflect.Value, signature starFnSi
 
 // prependGoFnContext preserves thread-based bindings while requiring a
 // workflow context for callbacks that declare one.
-func prependGoFnContext(functionName string, gofn reflect.Value, thread *starlark.Thread, rvs []reflect.Value) ([]reflect.Value, error) {
-	// Insert the thread or workflow context as the first argument if present.
-	// Context-aware callbacks may also request the thread as their second
-	// implicit argument when they need to invoke a Starlark callback.
-	// using workflow context is a super common pattern, so we support extracting it.
-	// other values -may- depend on the thread, so we're maintaining support for that.
-	goFnArgFirstArg := gofn.Type().In(0)
-	if goFnArgFirstArg == reflect.TypeOf(thread) {
-		rvs = slices.Insert(rvs, 0, reflect.ValueOf(thread))
-	} else if goFnArgFirstArg == reflect.TypeFor[workflow.Context]() {
-		ctx, ok := TemporalWorkflowContextFromThread(thread)
-		if !ok {
-			return nil, fmt.Errorf("cannot call %s from outside temporal workflow", functionName)
+func prependGoFnContext(functionName string, gofn reflect.Value, thread *starlark.Thread, session *Session, rvs []reflect.Value) ([]reflect.Value, error) {
+	for i := range implicitStarFnParamCount(gofn.Type()) {
+		var arg reflect.Value
+		switch gofn.Type().In(i) {
+		case reflect.TypeFor[*starlark.Thread]():
+			arg = reflect.ValueOf(thread)
+		case reflect.TypeFor[*Session]():
+			arg = reflect.ValueOf(session)
+		case reflect.TypeFor[workflow.Context]():
+			ctx, ok := TemporalWorkflowContextFromThread(thread)
+			if !ok {
+				return nil, fmt.Errorf("cannot call %s from outside temporal workflow", functionName)
+			}
+			arg = reflect.ValueOf(ctx)
 		}
-		if implicitStarFnParamCount(gofn.Type()) == 2 {
-			rvs = slices.Insert(rvs, 0, reflect.ValueOf(ctx), reflect.ValueOf(thread))
-		} else {
-			rvs = slices.Insert(rvs, 0, reflect.ValueOf(ctx))
-		}
+		rvs = slices.Insert(rvs, i, arg)
 	}
 	return rvs, nil
 }
@@ -780,10 +777,10 @@ func marshalStarJSON(value any) ([]byte, error) {
 
 // toStarValue is adapted from starlight/convert.ToValue.
 func toStarValue(rt *Runtime, val reflect.Value) (starlark.Value, error) {
-	return toStarValueWithName(rt, val, "")
+	return toStarValueWithName(rt, val, "", nil)
 }
 
-func toStarValueWithName(rt *Runtime, val reflect.Value, name string) (starlark.Value, error) {
+func toStarValueWithName(rt *Runtime, val reflect.Value, name string, session *Session) (starlark.Value, error) {
 	if !val.IsValid() {
 		return starlark.None, nil
 	}
@@ -804,7 +801,7 @@ func toStarValueWithName(rt *Runtime, val reflect.Value, name string) (starlark.
 			} else if _, isFunction := attr.(StarFn); isFunction {
 				attrName = fmt.Sprintf("(%s).%s", val.Type().String(), k)
 			}
-			starVal, err := attr.ToStarValue(rt, attrName)
+			starVal, err := bindStarValue(rt, session, attr, attrName)
 			if err != nil {
 				return starlark.None, fmt.Errorf("couldn't convert attr %s to starlark value: %w", k, err)
 			}

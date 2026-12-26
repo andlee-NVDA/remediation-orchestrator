@@ -70,15 +70,30 @@ type ModuleInfra struct {
 	tenantID string
 	// Construction-only dependencies tests inject; see ModuleLoadOption.
 	constructors map[string]modules.Constructor
+	build        moduleBuild
+	// Only startup and reconciliation retain decoded configs until admission finishes.
+	scheduleConfigs map[string]modules.ModuleConfig
 }
+
+type moduleBuild int
+
+const (
+	starlarkOnly moduleBuild = iota
+	withActivities
+	withWorkflows
+	admissionOnly
+	// Unscoped loader inspection returns both activity and workflow registrations.
+	allRegistrations
+)
 
 // NoopModuleInfra returns a ModuleInfra with safe defaults for fields that are
 // unavailable inside a workflow context. Modules constructed with this infra
 // produce valid starlark bindings; actual work is dispatched via activities to
 // the Temporal worker where real infra is available.
 func NoopModuleInfra() ModuleInfra {
-	infra := ModuleInfra{Infra: modules.NoopInfra()}
+	infra := ModuleInfra{Infra: modules.NoopInfra(), build: allRegistrations}
 	infra.MetadataOnly = true
+	infra.RegisterFileSource = func(scriptrt.FileSourceSpec) {}
 	return infra
 }
 
@@ -358,6 +373,7 @@ func ConstructRuntimeFromTOML(logger *slog.Logger, configTOML string, tenantWork
 
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
 	infra := NoopModuleInfra()
+	infra.build = starlarkOnly
 	infra.TenantWorkflowExecutor = tenantWorkflowExecutor
 	rt, _, err := constructRuntimeFromParsedTOML(logger, parsed, infra, parsedOpts.additionalSpecs...)
 	if err != nil {
@@ -376,7 +392,9 @@ func ConstructDocsRuntimeFromTOML(logger *slog.Logger, configTOML string, opts .
 	}
 
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
-	rt, featuresByName, err := constructRuntimeFromParsedTOML(logger, parsed, NoopModuleInfra(), parsedOpts.additionalSpecs...)
+	infra := NoopModuleInfra()
+	infra.build = starlarkOnly
+	rt, featuresByName, err := constructRuntimeFromParsedTOML(logger, parsed, infra, parsedOpts.additionalSpecs...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -409,6 +427,7 @@ func BuildHTTPMuxFromTOML(logger *slog.Logger, configTOML string, infra ModuleIn
 	}
 
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
+	infra.build = starlarkOnly
 	tenantRuntime, err := constructTenantRuntime(logger, parsed, infra, parsedOpts.additionalSpecs...)
 	if err != nil {
 		return nil, err
@@ -487,6 +506,11 @@ func constructTenantRuntime(
 		return tenantRuntimeResult{}, err
 	}
 
+	if infra.build == withWorkflows {
+		if err = registerWorkflows(loaded, infra); err != nil {
+			return tenantRuntimeResult{}, err
+		}
+	}
 	featuresByName := map[string]modules.ModuleFeatures{}
 	var moduleOpts []scriptrt.ModuleOptions
 	for _, features := range loaded {
@@ -514,7 +538,9 @@ func BuildUIRegistryFromTOML(configTOML string, opts ...DynamicDefinitionOption)
 	}
 
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
-	l := modules.NewLoader(moduleSpecs(parsed, NoopModuleInfra(), parsedOpts.additionalSpecs...)...)
+	infra := NoopModuleInfra()
+	infra.build = admissionOnly
+	l := modules.NewLoader(moduleSpecs(parsed, infra, parsedOpts.additionalSpecs...)...)
 	loaded, err := l.LoadAll()
 	if err != nil {
 		return nil, err
@@ -706,6 +732,9 @@ func buildDynamicActivity(tenantConfigID, configTOML string, infra ModuleInfra, 
 		)
 	}
 
+	infra.build = withActivities
+	fileSources := scriptrt.NewFileSourceRegistry()
+	infra.RegisterFileSource = func(spec scriptrt.FileSourceSpec) { fileSources.Register(spec.Name, spec.Source) }
 	_, featuresByName, err := constructRuntimeFromParsedTOML(infra.Logger, parsed, infra, additionalSpecs...)
 	if err != nil {
 		return nil, temporal.NewNonRetryableApplicationError(
@@ -721,7 +750,6 @@ func buildDynamicActivity(tenantConfigID, configTOML string, infra ModuleInfra, 
 			moduleMap[features.Name] = features.Module
 		}
 	}
-	fileSources := scriptrt.NewFileSourceRegistry()
 	registerFileSourceSpecs(moduleMap, fileSources.Register)
 
 	return &dynamicActivityBuild{
@@ -809,6 +837,7 @@ func DynamicConfigActivity(dcg DynamicConfigGetter) func(context.Context, dynami
 // The caller must register the activity returned by DynamicConfigActivity on
 // the worker under DynamicConfigActivityName.
 func DynamicWorkflowDefinition(infra ModuleInfra, opts ...DynamicDefinitionOption) func(workflow.Context, converter.EncodedValues) (any, error) {
+	infra.build = withWorkflows
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
 	legacyNames := legacyWorkflowNames(modules.RegisteredConstructs())
 	tenantWorkflowExecutor := workflowexec.MustTenantExecutor(infra.TenantWorkflowExecutor)
@@ -882,9 +911,8 @@ func DynamicWorkflowDefinition(infra ModuleInfra, opts ...DynamicDefinitionOptio
 		}
 
 		ctx = tenant.WithWorkflowTenantInfo(ctx, tenant.WorkflowTenantInfo{
-			TenantID:   tenantID,
-			ConfigRef:  cfgResult.ConfigRef,
-			ConfigTOML: cfgResult.ConfigTOML,
+			TenantID:  tenantID,
+			ConfigRef: cfgResult.ConfigRef,
 		})
 
 		parsed, err := NewConfigFromTOMLForWorkflow(cfgResult.ConfigTOML)

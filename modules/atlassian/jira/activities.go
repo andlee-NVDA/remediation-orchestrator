@@ -26,6 +26,33 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 )
 
+var (
+	createWorkItemActivity           = temporalutil.DefineActivity[createWorkItemArgs, createWorkItemResult](ModuleName, ActivityCreateWorkItem, temporalutil.DefaultFastTimeout)
+	findUserByEmailActivity          = temporalutil.DefineActivity[findUserByEmailArgs, findUserByEmailResult](ModuleName, ActivityUserFindByEmail, temporalutil.DefaultFastTimeout)
+	getCreateMetaActivity            = temporalutil.DefineActivity[getCreateMetaArgs, getCreateMetaResult](ModuleName, ActivityGetCreateMeta, temporalutil.DefaultFastTimeout)
+	getSpaceActivity                 = temporalutil.DefineActivity[getSpaceArgs, getSpaceResult](ModuleName, ActivityGetSpace, temporalutil.DefaultFastTimeout)
+	getWorkItemActivity              = temporalutil.DefineActivity[getWorkItemArgs, searchWorkItemResult](ModuleName, ActivityGetWorkItem, temporalutil.DefaultFastTimeout)
+	searchWorkItemActivity           = temporalutil.DefineActivity[searchWorkItemArgs, searchWorkItemResult](ModuleName, ActivitySearch, temporalutil.DefaultFastTimeout)
+	searchWorkItemsActivity          = temporalutil.DefineActivity[searchWorkItemsArgs, searchWorkItemsResult](ModuleName, ActivitySearchMultiple, temporalutil.DefaultFastTimeout)
+	serverInfoActivity               = temporalutil.DefineActivity[serverInfoArgs, serverInfoResult](ModuleName, ActivityServerInfo, temporalutil.DefaultFastTimeout)
+	workItemChangeLogActivity        = temporalutil.DefineActivity[workItemChangeLogArgs, workItemChangeLogResult](ModuleName, ActivityWorkItemChangeLog, temporalutil.DefaultFastTimeout)
+	workItemCommentPageActivity      = temporalutil.DefineActivity[workItemCommentPageArgs, workItemCommentPageResult](ModuleName, ActivityWorkItemCommentPage, temporalutil.DefaultFastTimeout)
+	workItemCommentListActivity      = temporalutil.DefineActivity[workItemCommentListArgs, workItemCommentListResult](ModuleName, ActivityWorkItemCommentList, temporalutil.DefaultFastTimeout)
+	workItemGetActivity              = temporalutil.DefineActivity[workItemGetArgs, workItemGetResult](ModuleName, ActivityWorkItemFieldMap, temporalutil.DefaultFastTimeout)
+	workItemPropertiesActivity       = temporalutil.DefineActivity[workItemPropertiesArgs, workItemPropertiesResult](ModuleName, ActivityWorkItemProperties, temporalutil.DefaultFastTimeout)
+	workItemRemoteLinkGetActivity    = temporalutil.DefineActivity[workItemRemoteLinkGetArgs, workItemRemoteLinkGetResult](ModuleName, ActivityWorkItemGetRemoteLink, temporalutil.DefaultFastTimeout)
+	workItemAttachActivity           = temporalutil.DefineActivity[workItemAttachArgs, workItemAttachResult](ModuleName, ActivityWorkItemAttach, temporalutil.DefaultSlowTimeout)
+	workItemEditActivity             = temporalutil.DefineActivity[workItemEditArgs, workItemEditResult](ModuleName, ActivityWorkItemUpdate, temporalutil.DefaultFastTimeout)
+	workItemCommentAddActivity       = temporalutil.DefineActivity[workItemCommentAddArgs, workItemCommentAddResult](ModuleName, ActivityWorkItemCommentAdd, temporalutil.DefaultFastTimeout)
+	workItemCommentEditActivity      = temporalutil.DefineActivity[workItemCommentEditArgs, workItemCommentEditResult](ModuleName, ActivityWorkItemCommentEdit, temporalutil.DefaultFastTimeout)
+	workItemRemoteLinkUpdateActivity = temporalutil.DefineActivity[workItemRemoteLinkUpdateArgs, workItemRemoteLinkUpdateResult](ModuleName, ActivityWorkItemRemoteLinkUpdate, temporalutil.DefaultFastTimeout)
+	workItemSetPropertyActivity      = temporalutil.DefineActivity[workItemSetPropertyArgs, workItemSetpropertyResult](ModuleName, ActivityWorkItemSetProperty, temporalutil.DefaultFastTimeout)
+	workItemTransitionActivity       = temporalutil.DefineActivity[workItemTransitionArgs, workItemTransitionResult](ModuleName, ActivityWorkItemTransition, temporalutil.DefaultFastTimeout)
+	htmlToTextActivity               = temporalutil.DefineActivity[htmlToTextArgs, htmlToTextResult](ModuleName, ActivityHtmlToText, temporalutil.DefaultFastTimeout)
+	mediaIDActivity                  = temporalutil.DefineActivity[mediaIDArgs, mediaIDResult](ModuleName, ActivityMediaID, temporalutil.DefaultFastTimeout)
+	workItemCaseJQLMatchActivity     = temporalutil.DefineActivity[workItemCaseJQLMatchArgs, workItemCaseJQLMatchResult](ModuleName, ActivityWorkItemCaseJQLMatch, temporalutil.DefaultFastTimeout)
+)
+
 // isNotFoundErr returns true if err is a Temporal ApplicationError with type
 // "not found". This is the deserialized form of the NonRetryableApplicationError
 // returned by the search activity when a JQL query matches zero issues.
@@ -84,18 +111,14 @@ func executeRemoveWorkItemCaseJQLSignal(ctx workflow.Context, signalName string)
 
 // Connection-level activity helpers
 func executeCreateWorkItem(ctx workflow.Context, conn *Connection, update *workItemUpdates) (*createWorkItemResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[createWorkItemArgs, createWorkItemResult](
-		ModuleName, ActivityCreateWorkItem, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, createWorkItemArgs{
+	return createWorkItemActivity.Execute(ctx, createWorkItemArgs{
 		connectionArgs: connectionArgs{Connection: conn},
 		Update:         update,
 	}).Get(ctx)
 }
 
 func executeGetCreateMeta(ctx workflow.Context, conn *Connection, projectID, issueTypeID string, startAt, pageSize int) (*getCreateMetaResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[getCreateMetaArgs, getCreateMetaResult](
-		ModuleName, ActivityGetCreateMeta, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, getCreateMetaArgs{
+	return getCreateMetaActivity.Execute(ctx, getCreateMetaArgs{
 		Connection:  conn,
 		ProjectID:   projectID,
 		IssueTypeID: issueTypeID,
@@ -105,9 +128,7 @@ func executeGetCreateMeta(ctx workflow.Context, conn *Connection, projectID, iss
 }
 
 func executeSearchWorkItems(ctx workflow.Context, conn *Connection, jql string) (*searchWorkItemsResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[searchWorkItemsArgs, searchWorkItemsResult](
-		ModuleName, ActivitySearchMultiple, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, searchWorkItemsArgs{
+	return searchWorkItemsActivity.Execute(ctx, searchWorkItemsArgs{
 		Connection: conn,
 		JQL:        jql,
 	}).Get(ctx)
@@ -115,33 +136,25 @@ func executeSearchWorkItems(ctx workflow.Context, conn *Connection, jql string) 
 
 // Helper activity functions
 func executeHtmlToText(ctx workflow.Context, html string) (*htmlToTextResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[htmlToTextArgs, htmlToTextResult](
-		ModuleName, ActivityHtmlToText, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, htmlToTextArgs{HTML: html}).Get(ctx)
+	return htmlToTextActivity.Execute(ctx, htmlToTextArgs{HTML: html}).Get(ctx)
 }
 
 func executeMediaID(ctx workflow.Context, conn *Connection, mediaURL string) (*mediaIDResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[mediaIDArgs, mediaIDResult](
-		ModuleName, ActivityMediaID, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, mediaIDArgs{
+	return mediaIDActivity.Execute(ctx, mediaIDArgs{
 		Connection: conn,
 		MediaURL:   mediaURL,
 	}).Get(ctx)
 }
 
 func executeFindUserByEmail(ctx workflow.Context, conn *Connection, email string) (*findUserByEmailResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[findUserByEmailArgs, findUserByEmailResult](
-		ModuleName, ActivityUserFindByEmail, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, findUserByEmailArgs{
+	return findUserByEmailActivity.Execute(ctx, findUserByEmailArgs{
 		Connection: conn,
 		Email:      email,
 	}).Get(ctx)
 }
 
 func executeWorkItemCaseJQLMatch(ctx workflow.Context, items []workItemCaseJQLMatchItem) (*workItemCaseJQLMatchResult, error) {
-	fn := temporalutil.NewExecuteActivityFunc[workItemCaseJQLMatchArgs, workItemCaseJQLMatchResult](
-		ModuleName, ActivityWorkItemCaseJQLMatch, nil, temporalutil.DefaultFastTimeout)
-	return fn(ctx, workItemCaseJQLMatchArgs{
+	return workItemCaseJQLMatchActivity.Execute(ctx, workItemCaseJQLMatchArgs{
 		Items: items,
 	}).Get(ctx)
 }
@@ -449,7 +462,7 @@ type (
 )
 
 // registerActivities registers all Jira activities with the worker
-func registerActivities(w worker.Worker, clients *jiraClientProvider) {
+func registerActivities(w worker.ActivityRegistrar, clients *jiraClientProvider) {
 	registerConnectionActivities(w, clients)
 	registerWorkItemReadActivities(w, clients)
 	registerWorkItemWriteActivities(w, clients)
@@ -459,8 +472,8 @@ func registerActivities(w worker.Worker, clients *jiraClientProvider) {
 }
 
 // registerConnectionActivities registers connection-level activities
-func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) {
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityCreateWorkItem, func(ctx context.Context, args createWorkItemArgs) (*createWorkItemResult, error) {
+func registerConnectionActivities(w worker.ActivityRegistrar, clients *jiraClientProvider) {
+	createWorkItemActivity.Register(w, func(ctx context.Context, args createWorkItemArgs) (*createWorkItemResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -483,9 +496,9 @@ func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) 
 		return &createWorkItemResult{
 			WorkItem: workItemFromIssueScheme(args.Connection, wi),
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivityUserFindByEmail, func(ctx context.Context, args findUserByEmailArgs) (*findUserByEmailResult, error) {
+	findUserByEmailActivity.Register(w, func(ctx context.Context, args findUserByEmailArgs) (*findUserByEmailResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -500,9 +513,9 @@ func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) 
 			return nil, err
 		}
 		return &findUserByEmailResult{AccountID: user.AccountID, Name: user.Name, DisplayName: user.DisplayName}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivityGetCreateMeta, func(ctx context.Context, args getCreateMetaArgs) (*getCreateMetaResult, error) {
+	getCreateMetaActivity.Register(w, func(ctx context.Context, args getCreateMetaArgs) (*getCreateMetaResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -533,9 +546,9 @@ func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) 
 		}
 
 		return page, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityGetSpace, func(ctx context.Context, args getSpaceArgs) (*getSpaceResult, error) {
+	getSpaceActivity.Register(w, func(ctx context.Context, args getSpaceArgs) (*getSpaceResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -548,9 +561,9 @@ func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) 
 		return &getSpaceResult{
 			Space: space,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityGetWorkItem, func(ctx context.Context, args getWorkItemArgs) (*searchWorkItemResult, error) {
+	getWorkItemActivity.Register(w, func(ctx context.Context, args getWorkItemArgs) (*searchWorkItemResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -566,9 +579,9 @@ func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) 
 		return &searchWorkItemResult{
 			WorkItem: workItemFromIssueScheme(args.Connection, issue),
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivitySearch, func(ctx context.Context, args searchWorkItemArgs) (*searchWorkItemResult, error) {
+	searchWorkItemActivity.Register(w, func(ctx context.Context, args searchWorkItemArgs) (*searchWorkItemResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -588,9 +601,9 @@ func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) 
 		return &searchWorkItemResult{
 			WorkItem: workItemFromIssueScheme(args.Connection, wi),
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivitySearchMultiple, func(ctx context.Context, args searchWorkItemsArgs) (*searchWorkItemsResult, error) {
+	searchWorkItemsActivity.Register(w, func(ctx context.Context, args searchWorkItemsArgs) (*searchWorkItemsResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -607,9 +620,9 @@ func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) 
 		return &searchWorkItemsResult{
 			WorkItems: workItems,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityServerInfo, func(ctx context.Context, args serverInfoArgs) (*serverInfoResult, error) {
+	serverInfoActivity.Register(w, func(ctx context.Context, args serverInfoArgs) (*serverInfoResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -622,12 +635,12 @@ func registerConnectionActivities(w worker.Worker, clients *jiraClientProvider) 
 		return &serverInfoResult{
 			Info: info,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 }
 
 // registerWorkItemReadActivities registers workitem read-only activities
-func registerWorkItemReadActivities(w worker.Worker, clients *jiraClientProvider) {
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemChangeLog, func(ctx context.Context, args workItemChangeLogArgs) (*workItemChangeLogResult, error) {
+func registerWorkItemReadActivities(w worker.ActivityRegistrar, clients *jiraClientProvider) {
+	workItemChangeLogActivity.Register(w, func(ctx context.Context, args workItemChangeLogArgs) (*workItemChangeLogResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -640,9 +653,9 @@ func registerWorkItemReadActivities(w worker.Worker, clients *jiraClientProvider
 		return &workItemChangeLogResult{
 			Page: changelog,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemCommentPage, func(ctx context.Context, args workItemCommentPageArgs) (*workItemCommentPageResult, error) {
+	workItemCommentPageActivity.Register(w, func(ctx context.Context, args workItemCommentPageArgs) (*workItemCommentPageResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -655,7 +668,7 @@ func registerWorkItemReadActivities(w worker.Worker, clients *jiraClientProvider
 		return &workItemCommentPageResult{
 			Page: commentsPage,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
 	// One round trip per call. Pagination/chunking lives in
 	// getCommentsByIDs on the workflow side, mirroring the
@@ -664,7 +677,7 @@ func registerWorkItemReadActivities(w worker.Worker, clients *jiraClientProvider
 	// 1000 is Jira's documented per-call limit on /comment/list IDs and
 	// a sane page size for v2's paginated /issue/{key}/comment fallback.
 	const commentBulkPageSize = 1000
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemCommentList, func(ctx context.Context, args workItemCommentListArgs) (*workItemCommentListResult, error) {
+	workItemCommentListActivity.Register(w, func(ctx context.Context, args workItemCommentListArgs) (*workItemCommentListResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -715,9 +728,9 @@ func registerWorkItemReadActivities(w worker.Worker, clients *jiraClientProvider
 			next = args.StartAt + fetched
 		}
 		return &workItemCommentListResult{Comments: matched, NextStartAt: next}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemFieldMap, func(ctx context.Context, args workItemGetArgs) (*workItemGetResult, error) {
+	workItemGetActivity.Register(w, func(ctx context.Context, args workItemGetArgs) (*workItemGetResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -737,9 +750,9 @@ func registerWorkItemReadActivities(w worker.Worker, clients *jiraClientProvider
 			FieldMap: issue,
 			Bytes:    resp.Bytes,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemProperties, func(ctx context.Context, args workItemPropertiesArgs) (*workItemPropertiesResult, error) {
+	workItemPropertiesActivity.Register(w, func(ctx context.Context, args workItemPropertiesArgs) (*workItemPropertiesResult, error) {
 		// Skip every HTTP round trip when the participation list cannot
 		// admit any name. A list with only negations (including [] and
 		// ["-*all"]) defaults to exclude under propertyMatches.
@@ -797,9 +810,9 @@ func registerWorkItemReadActivities(w worker.Worker, clients *jiraClientProvider
 			filtered.Properties = append(filtered.Properties, p)
 		}
 		return filtered, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemGetRemoteLink, func(ctx context.Context, args workItemRemoteLinkGetArgs) (*workItemRemoteLinkGetResult, error) {
+	workItemRemoteLinkGetActivity.Register(w, func(ctx context.Context, args workItemRemoteLinkGetArgs) (*workItemRemoteLinkGetResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -812,12 +825,12 @@ func registerWorkItemReadActivities(w worker.Worker, clients *jiraClientProvider
 		return &workItemRemoteLinkGetResult{
 			Link: remotelink,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 }
 
 // registerWorkItemWriteActivities registers workitem write/modify activities
-func registerWorkItemWriteActivities(w worker.Worker, clients *jiraClientProvider) {
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemAttach, func(ctx context.Context, args workItemAttachArgs) (*workItemAttachResult, error) {
+func registerWorkItemWriteActivities(w worker.ActivityRegistrar, clients *jiraClientProvider) {
+	workItemAttachActivity.Register(w, func(ctx context.Context, args workItemAttachArgs) (*workItemAttachResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -839,12 +852,9 @@ func registerWorkItemWriteActivities(w worker.Worker, clients *jiraClientProvide
 			Content:  attachment[0].Content,
 			MimeType: attachment[0].MimeType,
 		}, nil
-	}, temporalutil.Timeout{
-		StartToClose:    time.Hour,
-		ScheduleToClose: 12 * time.Hour,
 	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivityWorkItemUpdate, func(ctx context.Context, args workItemEditArgs) (*workItemEditResult, error) {
+	workItemEditActivity.Register(w, func(ctx context.Context, args workItemEditArgs) (*workItemEditResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -863,9 +873,9 @@ func registerWorkItemWriteActivities(w worker.Worker, clients *jiraClientProvide
 			WorkItem:     workItemFromIssueScheme(args.Connection, wi),
 			CommentCount: commentCount,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemCommentAdd, func(ctx context.Context, args workItemCommentAddArgs) (*workItemCommentAddResult, error) {
+	workItemCommentAddActivity.Register(w, func(ctx context.Context, args workItemCommentAddArgs) (*workItemCommentAddResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -876,9 +886,9 @@ func registerWorkItemWriteActivities(w worker.Worker, clients *jiraClientProvide
 			return nil, err
 		}
 		return &workItemCommentAddResult{Comment: comment}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemCommentEdit, func(ctx context.Context, args workItemCommentEditArgs) (*workItemCommentEditResult, error) {
+	workItemCommentEditActivity.Register(w, func(ctx context.Context, args workItemCommentEditArgs) (*workItemCommentEditResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -889,9 +899,9 @@ func registerWorkItemWriteActivities(w worker.Worker, clients *jiraClientProvide
 			return nil, err
 		}
 		return &workItemCommentEditResult{Comment: comment}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemRemoteLinkUpdate, func(ctx context.Context, args workItemRemoteLinkUpdateArgs) (*workItemRemoteLinkUpdateResult, error) {
+	workItemRemoteLinkUpdateActivity.Register(w, func(ctx context.Context, args workItemRemoteLinkUpdateArgs) (*workItemRemoteLinkUpdateResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -933,9 +943,9 @@ func registerWorkItemWriteActivities(w worker.Worker, clients *jiraClientProvide
 			return nil, err
 		}
 		return &workItemRemoteLinkUpdateResult{}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemSetProperty, func(ctx context.Context, args workItemSetPropertyArgs) (*workItemSetpropertyResult, error) {
+	workItemSetPropertyActivity.Register(w, func(ctx context.Context, args workItemSetPropertyArgs) (*workItemSetpropertyResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -945,9 +955,9 @@ func registerWorkItemWriteActivities(w worker.Worker, clients *jiraClientProvide
 			return nil, err
 		}
 		return &workItemSetpropertyResult{}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityWorkItemTransition, func(ctx context.Context, args workItemTransitionArgs) (*workItemTransitionResult, error) {
+	workItemTransitionActivity.Register(w, func(ctx context.Context, args workItemTransitionArgs) (*workItemTransitionResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -960,12 +970,12 @@ func registerWorkItemWriteActivities(w worker.Worker, clients *jiraClientProvide
 			return nil, err
 		}
 		return &workItemTransitionResult{}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 }
 
 // registerHelperActivities registers utility/helper activities
-func registerHelperActivities(w worker.Worker, clients *jiraClientProvider) {
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityHtmlToText, func(ctx context.Context, args htmlToTextArgs) (*htmlToTextResult, error) {
+func registerHelperActivities(w worker.ActivityRegistrar, clients *jiraClientProvider) {
+	htmlToTextActivity.Register(w, func(ctx context.Context, args htmlToTextArgs) (*htmlToTextResult, error) {
 		// html2text makes extensive use of non-deterministic map reads.
 		// to avoid nondeterminism errors, we call it in an activity.
 		txt, err := html2text.FromString(args.HTML, html2text.Options{PrettyTables: true})
@@ -975,9 +985,9 @@ func registerHelperActivities(w worker.Worker, clients *jiraClientProvider) {
 		return &htmlToTextResult{
 			Text: txt,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 
-	temporalutil.RegisterActivity(w, ModuleName, ActivityMediaID, func(ctx context.Context, args mediaIDArgs) (*mediaIDResult, error) {
+	mediaIDActivity.Register(w, func(ctx context.Context, args mediaIDArgs) (*mediaIDResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -1028,12 +1038,12 @@ func registerHelperActivities(w worker.Worker, clients *jiraClientProvider) {
 		return &mediaIDResult{
 			ID: mediaID,
 		}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 }
 
 // registerPollerActivities registers poller-related activities
-func registerPollerActivities(w worker.Worker, clients *jiraClientProvider) {
-	temporalutil.RegisterActivity(w, ModuleName, ActivityWorkItemCaseJQLMatch, func(ctx context.Context, args workItemCaseJQLMatchArgs) (*workItemCaseJQLMatchResult, error) {
+func registerPollerActivities(w worker.ActivityRegistrar, clients *jiraClientProvider) {
+	workItemCaseJQLMatchActivity.Register(w, func(ctx context.Context, args workItemCaseJQLMatchArgs) (*workItemCaseJQLMatchResult, error) {
 		var matching []int
 		var matchValues []string
 		for idx, item := range args.Items {
@@ -1055,7 +1065,7 @@ func registerPollerActivities(w worker.Worker, clients *jiraClientProvider) {
 			}
 		}
 		return &workItemCaseJQLMatchResult{MatchingIndices: matching, MatchValues: matchValues}, nil
-	}, temporalutil.DefaultFastTimeout)
+	})
 }
 
 // Package-level helper functions for paginated and composite activity execution

@@ -62,8 +62,9 @@ type fileSourceProvider interface {
 
 // ModuleLoadResult holds the output of NewModulesFromParsedTOMLConfig.
 type ModuleLoadResult struct {
-	Modules    *scriptrt.Modules
-	UIRegistry *tenant.UIRegistry
+	scheduleModules []modules.ModuleFeatures
+	Modules         *scriptrt.Modules
+	UIRegistry      *tenant.UIRegistry
 	// MaintenanceModeSetter is wired up here (inside the moduleloader) to avoid
 	// Bazel duplicate-package type-identity issues that break type assertions in main.
 	MaintenanceModeSetter func(ctx context.Context, enabled bool, updatedBy string) error
@@ -160,6 +161,30 @@ func inProcessRuntime(name string) bool {
 	return ok && (r.Builtin || r.ProcessRuntime)
 }
 
+func buildStaticModules(parsed *ParsedTOMLConfig, infra ModuleInfra) ([]modules.ModuleFeatures, error) {
+	specs := moduleSpecs(parsed, infra)
+	if DynamicLoading {
+		// Keep tenant specs as absent stubs so optional dependencies resolve.
+		for i, spec := range specs {
+			if inProcessRuntime(spec.Name) {
+				continue
+			}
+			name := spec.Name
+			specs[i].Load = func(*modules.Loader) (modules.ModuleFeatures, error) {
+				return modules.ModuleFeatures{}, fmt.Errorf("%w: %q is loaded per tenant", modules.ErrDependencyNotConfigured, name)
+			}
+		}
+	}
+	loaded, err := loadStaticModules(specs)
+	if err != nil {
+		return nil, err
+	}
+	if err = registerWorkflows(loaded, infra); err != nil {
+		return nil, err
+	}
+	return loaded, nil
+}
+
 // loadStaticModules loads specs and returns the load error of any registered
 // builtin LoadAll did not build. A builtin is never optional, since scripts
 // call its functions by bare name, but LoadAll skips a module that reads as
@@ -203,8 +228,11 @@ func NewModulesFromParsedTOMLConfig(
 	w := m.Worker
 	tc := m.Client
 
+	var sources []scriptrt.FileSourceSpec
 	infra := ModuleInfra{
+		scheduleConfigs: make(map[string]modules.ModuleConfig),
 		Infra: modules.Infra{
+			RegisterFileSource:     func(spec scriptrt.FileSourceSpec) { sources = append(sources, spec) },
 			Pool:                   dbPool,
 			Logger:                 logger,
 			Store:                  m.Store,
@@ -214,24 +242,10 @@ func NewModulesFromParsedTOMLConfig(
 			Core:                   m,
 		},
 		constructors: loadOptions.constructors,
+		build:        withActivities,
 	}
 
-	specs := moduleSpecs(parsedTOMLConfig, infra)
-	if DynamicLoading {
-		// Tenant modules stay in the list as not-configured stubs rather than
-		// vanishing, so a process-runtime module's optional dependency on one
-		// reads as absent, the way it does on a deployment without that table.
-		for i, spec := range specs {
-			if inProcessRuntime(spec.Name) {
-				continue
-			}
-			name := spec.Name
-			specs[i].Load = func(*modules.Loader) (modules.ModuleFeatures, error) {
-				return modules.ModuleFeatures{}, fmt.Errorf("%w: %q is loaded per tenant", modules.ErrDependencyNotConfigured, name)
-			}
-		}
-	}
-	loaded, err := loadStaticModules(specs)
+	loaded, err := buildStaticModules(parsedTOMLConfig, infra)
 	if err != nil {
 		return nil, err
 	}
@@ -239,24 +253,14 @@ func NewModulesFromParsedTOMLConfig(
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(loaded, func(a, b modules.ModuleFeatures) int { return strings.Compare(a.Name, b.Name) })
-
-	mods := map[string]scriptrt.Module{}
-	var options []scriptrt.ModuleOptions
-	for _, features := range loaded {
-		if features.Module == nil {
-			continue
-		}
-		if features.IsBuiltin {
-			options = append(options, scriptrt.WithBuiltin(features.Module))
-			continue
-		}
-		mods[features.Name] = features.Module
-		options = append(options, scriptrt.WithModule(features.Name, features.Module))
-	}
+	bindings, mods := staticBindings(loaded)
 
 	registerModuleRoutes(authMux, mods)
 	registerFileSources(mods)
+	for _, spec := range sources {
+		scriptrt.RegisterFileSource(spec.Name, spec.Source)
+	}
+	collectSchedules(loaded, infra.scheduleConfigs, w)
 
 	// Register materialized view refresh schedules for modules that implement MaterializedViewProvider
 	if dbPool != nil {
@@ -290,10 +294,29 @@ func NewModulesFromParsedTOMLConfig(
 	}
 
 	return &ModuleLoadResult{
-		Modules:               scriptrt.NewModules(options...),
+		scheduleModules:       loaded,
+		Modules:               bindings,
 		UIRegistry:            reg,
 		MaintenanceModeSetter: maintenanceModeSetter,
 	}, nil
+}
+
+func staticBindings(loaded []modules.ModuleFeatures) (*scriptrt.Modules, map[string]scriptrt.Module) {
+	slices.SortFunc(loaded, func(a, b modules.ModuleFeatures) int { return strings.Compare(a.Name, b.Name) })
+	mods := map[string]scriptrt.Module{}
+	var options []scriptrt.ModuleOptions
+	for _, features := range loaded {
+		if features.Module == nil {
+			continue
+		}
+		if features.IsBuiltin {
+			options = append(options, scriptrt.WithBuiltin(features.Module))
+			continue
+		}
+		mods[features.Name] = features.Module
+		options = append(options, scriptrt.WithModule(features.Name, features.Module))
+	}
+	return scriptrt.NewModules(options...), mods
 }
 
 // findMaintenanceModeSetter returns SetMaintenanceMode of the one loaded

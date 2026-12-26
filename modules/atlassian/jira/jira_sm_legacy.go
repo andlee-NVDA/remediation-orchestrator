@@ -86,9 +86,7 @@ func (lc *ServiceManagementLegacyConnection) createRequestSM(ctx workflow.Contex
 
 // ServiceManagementLegacyNamespace provides jirasm-compatible interface under jira.sm.legacy
 // This namespace exists only to ease migration from jirasm to jira.
-type ServiceManagementLegacyNamespace struct {
-	session *scriptrt.Session
-}
+type ServiceManagementLegacyNamespace struct{}
 
 func (ln *ServiceManagementLegacyNamespace) Attrs() scriptrt.StarDict {
 	return scriptrt.StarDict{
@@ -104,9 +102,9 @@ func (ln *ServiceManagementLegacyNamespace) Attrs() scriptrt.StarDict {
 			[]scriptrt.Return{
 				{Name: "connection", Doc: "A connection with jirasm-compatible methods."},
 			},
-			func(t *starlark.Thread, name string, serviceDeskID, requestTypeID int, defaultCreateFields, defaultQueryFields map[string]any) (*ServiceManagementLegacyConnection, error) {
+			func(s *scriptrt.Session, name string, serviceDeskID, requestTypeID int, defaultCreateFields, defaultQueryFields map[string]any) (*ServiceManagementLegacyConnection, error) {
 				return &ServiceManagementLegacyConnection{
-					conn:                &Connection{Name: name, session: ln.session},
+					conn:                &Connection{Name: name, session: s},
 					defaultCreateFields: defaultCreateFields,
 					defaultQueryFields:  defaultQueryFields,
 					serviceDeskID:       serviceDeskID,

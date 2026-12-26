@@ -60,7 +60,11 @@ func New(
 
 // WorkflowName returns the canonical workflow name for this poller.
 func (p *Poller) WorkflowName() string {
-	return fmt.Sprintf("%s/%s_poller", p.moduleName, p.entrypointType)
+	return WorkflowName(p.moduleName, p.entrypointType)
+}
+
+func WorkflowName(moduleName string, et scriptrt.EntrypointType) string {
+	return fmt.Sprintf("%s/%s_poller", moduleName, et)
 }
 
 // Workflow returns the workflow function to register on a worker.
@@ -125,15 +129,20 @@ func (p *Poller) Workflow() func(workflow.Context) error {
 
 // ScheduleSpec returns the Temporal schedule options for this poller.
 func (p *Poller) ScheduleSpec(taskQueue string) client.ScheduleOptions {
-	scheduleID := "schedule_" + p.WorkflowName()
+	return ScheduleSpec(p.moduleName, p.entrypointType, p.pollingInterval, taskQueue)
+}
+
+func ScheduleSpec(moduleName string, et scriptrt.EntrypointType, interval time.Duration, taskQueue string) client.ScheduleOptions {
+	name := WorkflowName(moduleName, et)
+	scheduleID := "schedule_" + name
 	return client.ScheduleOptions{
 		ID: scheduleID,
 		Spec: client.ScheduleSpec{
-			Intervals: []client.ScheduleIntervalSpec{{Every: p.pollingInterval}},
+			Intervals: []client.ScheduleIntervalSpec{{Every: interval}},
 		},
 		Action: &client.ScheduleWorkflowAction{
 			ID:        scheduleID,
-			Workflow:  p.WorkflowName(),
+			Workflow:  name,
 			TaskQueue: taskQueue,
 		},
 	}

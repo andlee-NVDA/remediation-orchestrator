@@ -31,7 +31,6 @@ type ActivityTenantInfo struct {
 type WorkflowTenantInfo struct {
 	TenantID string
 	ConfigRef
-	ConfigTOML string // ConfigTOML is the raw module config string, before any replacements
 }
 
 // Environment is one entry in the environment switcher. It is defined here,

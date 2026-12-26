@@ -6,6 +6,9 @@ package modules
 import (
 	"fmt"
 
+	"go.temporal.io/sdk/client"
+
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/entrypointpoller"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
@@ -70,6 +73,51 @@ type PageServer interface {
 	PageName() string
 }
 
+// Spec separates the script API and workflow registrations from code that
+// receives the tenant's configuration.
+type Spec[C ModuleConfig] struct {
+	Starlark   scriptrt.StarlarkDef
+	Workflows  func(WorkflowRegistrar) error
+	Activities func(C, Infra, worker.ActivityRegistrar) error
+	Schedules  func(C, ScheduleEnv) []client.ScheduleOptions
+}
+
+type WorkflowRegistrar struct {
+	RegisterWorkflow func(name string, fn any)
+	TaskQueue        string
+	Has              func(module string) bool
+	GetEntrypoints   entrypointpoller.GetEntrypointsFunc
+	ExecuteWorkflow  entrypointpoller.ExecuteWorkflowFunc
+}
+
+type ScheduleEnv struct {
+	TaskQueue string
+	Has       func(module string) bool
+}
+
+// Register records a module whose Starlark bindings need no configured instance.
+func Register[V any, C interface {
+	*V
+	ModuleConfig
+}](name string, spec Spec[C]) {
+	s := &Spec[ModuleConfig]{Starlark: spec.Starlark, Workflows: spec.Workflows}
+	if fn := spec.Schedules; fn != nil {
+		s.Schedules = func(cfg ModuleConfig, env ScheduleEnv) []client.ScheduleOptions {
+			return fn(cfg.(C), env)
+		}
+	}
+	if fn := spec.Activities; fn != nil {
+		s.Activities = func(cfg ModuleConfig, infra Infra, w worker.ActivityRegistrar) error {
+			typed, ok := cfg.(C)
+			if !ok {
+				return fmt.Errorf("module %q: config is %T, want %T", name, cfg, C(nil))
+			}
+			return fn(typed, infra, w)
+		}
+	}
+	register(name, func() ModuleConfig { return C(new(V)) }, nil, s)
+}
+
 // RegisterConstruct records how to build the named module and the config type
 // the loaders decode its table into. It is the one call a module makes to
 // exist in both loaders. Onboarding offers the module only after
@@ -81,12 +129,15 @@ func RegisterConstruct[T any, PT interface {
 	*T
 	ModuleConfig
 }](name string, construct func(cfg PT, l *Loader, infra Infra, w worker.Worker) (scriptrt.Module, error)) {
+	register(name, func() ModuleConfig { return PT(new(T)) }, NewConstructor(name, construct), nil)
+}
+
+func register(name string, newConfig func() ModuleConfig, construct Constructor, spec *Spec[ModuleConfig]) {
 	reg := moduleRegistry[name]
-	if reg.construct != nil {
+	if reg.newConfig != nil {
 		panic(fmt.Sprintf("modules: constructor for %q registered twice", name))
 	}
-	reg.construct = NewConstructor(name, construct)
-	reg.newConfig = func() ModuleConfig { return PT(new(T)) }
+	reg.newConfig, reg.construct, reg.spec = newConfig, construct, spec
 	putRegistration(name, reg)
 }
 
@@ -110,8 +161,10 @@ func NewConstructor[T any, PT interface {
 // Registered is a module that registered a constructor, with the loading
 // shape its config declares through the optional interfaces.
 type Registered struct {
-	Name                      string
+	Name string
+	// Exactly one of Construct and Spec is set. Treat the registered Spec as read-only.
 	Construct                 Constructor
+	Spec                      *Spec[ModuleConfig]
 	GlobalPersistentWorkflows []temporalutil.PersistentWorkflowSpec
 	// The fields below mirror AutoLoader, Builtin, ProcessRuntime,
 	// SingleTenantOnly, Submodule, LegacyWorkflowNamer and PageServer on the
@@ -138,7 +191,7 @@ func (r Registered) NewConfig() ModuleConfig {
 // LookupConstruct returns the registered constructor for name, if any.
 func LookupConstruct(name string) (Registered, bool) {
 	reg, ok := moduleRegistry[name]
-	if !ok || reg.construct == nil {
+	if !ok || reg.newConfig == nil {
 		return Registered{}, false
 	}
 	return describe(name, reg), true
@@ -150,7 +203,7 @@ func RegisteredConstructs() []Registered {
 	out := make([]Registered, 0, len(moduleOrder))
 	for _, name := range moduleOrder {
 		reg := moduleRegistry[name]
-		if reg.construct == nil {
+		if reg.newConfig == nil {
 			continue
 		}
 		out = append(out, describe(name, reg))
@@ -159,7 +212,7 @@ func RegisteredConstructs() []Registered {
 }
 
 func describe(name string, reg ModuleRegistration) Registered {
-	r := Registered{Name: name, Construct: reg.construct, GlobalPersistentWorkflows: reg.GlobalPersistentWorkflows, newConfig: reg.newConfig}
+	r := Registered{Name: name, Construct: reg.construct, Spec: reg.spec, GlobalPersistentWorkflows: reg.GlobalPersistentWorkflows, newConfig: reg.newConfig}
 	cfg := reg.newConfig()
 	if a, ok := cfg.(AutoLoader); ok {
 		r.AutoLoad = a.AutoLoad()
@@ -191,7 +244,7 @@ func describe(name string, reg ModuleRegistration) Registered {
 func RegisteredNames() []string {
 	names := make([]string, 0, len(moduleOrder))
 	for _, name := range moduleOrder {
-		if moduleRegistry[name].construct != nil {
+		if moduleRegistry[name].newConfig != nil {
 			names = append(names, name)
 		}
 	}

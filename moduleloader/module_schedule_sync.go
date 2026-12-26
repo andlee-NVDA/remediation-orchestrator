@@ -46,13 +46,35 @@ type defaultTenantScheduleFallback interface {
 	DefaultTenantScheduleFallback() bool
 }
 
+// scheduledModule exposes the admitted declarations to the reconciler without
+// retaining configuration or adding schedule data to the script runtime.
+type scheduledModule struct {
+	scriptrt.Module
+	schedules []client.ScheduleOptions
+}
+
+func (m scheduledModule) ScheduleSpecs(string) []client.ScheduleOptions { return m.schedules }
+
+func collectSchedules(loaded []modules.ModuleFeatures, configs map[string]modules.ModuleConfig, w worker.Worker) {
+	env := modules.ScheduleEnv{Has: admitted(loaded)}
+	if w != nil {
+		env.TaskQueue = w.TaskQueue()
+	}
+	for i, f := range loaded {
+		if cfg, ok := configs[f.Name]; ok {
+			r, _ := modules.LookupConstruct(f.Name)
+			loaded[i].Module = scheduledModule{r.Spec.Starlark.Module(), r.Spec.Schedules(cfg, env)}
+		}
+	}
+}
+
 type moduleScheduleSyncActivities struct {
 	tenantStore             tenantstore.TenantStore
 	dcg                     DynamicConfigGetter
 	w                       worker.Worker
 	store                   store.Store
 	rt                      *scriptrt.Runtime
-	staticModules           *scriptrt.Modules
+	staticModules           []modules.ModuleFeatures
 	tenantWorkflowExecutor  *workflowexec.TenantExecutor
 	materializedViewManager *core.MaterializedViewManager
 	dynamicLoading          bool
@@ -151,62 +173,40 @@ func (a *moduleScheduleSyncActivities) updateModuleSchedules(ctx context.Context
 
 	skipStaleScheduleCleanup := false
 
-	if !isDefault {
-		// Dynamic module
-		loaded, err := a.loadTenantModules(ctx, args)
-		if err != nil {
-			errs = append(errs, err.Error())
+	syncSchedules := func(f modules.ModuleFeatures) {
+		if !a.syncModuleSchedules(ctx, tc, taskQueue, f.Name, f.Module, args, &desiredScheduleIDs, &updatedScheduleIDs, &errs, a.tenantWorkflowExecutor.CreateOrUpdateSchedule) {
 			skipStaleScheduleCleanup = true
-		} else {
-			// Sync module-provided schedules (ScheduleProvider) from dynamically-loaded modules.
-			for _, features := range loaded {
-				materializedViewDeclarationsForTenant = append(
-					materializedViewDeclarationsForTenant,
-					materializedViewDeclarations(features.Name, features.Module, args)...,
-				)
-				if !a.syncModuleSchedules(ctx, tc, taskQueue, features.Name, features.Module, args, &desiredScheduleIDs, &updatedScheduleIDs, &errs, a.tenantWorkflowExecutor.CreateOrUpdateSchedule) {
-					skipStaleScheduleCleanup = true
-				}
-			}
 		}
-	} else {
-		// Static module only for default tenant
-		for _, name := range a.staticModules.ModuleNames() {
-			mod, ok := a.staticModules.GetModule(name)
-			if !ok {
+	}
+	if isDefault {
+		for _, f := range a.staticModules {
+			if f.IsBuiltin {
 				continue
 			}
 			if !a.dynamicLoading {
 				materializedViewDeclarationsForTenant = append(
 					materializedViewDeclarationsForTenant,
-					materializedViewDeclarations(name, mod, args)...,
+					materializedViewDeclarations(f.Name, f.Module, args)...,
 				)
 			}
-			if !a.syncModuleSchedules(ctx, tc, taskQueue, name, mod, args, &desiredScheduleIDs, &updatedScheduleIDs, &errs, a.tenantWorkflowExecutor.CreateOrUpdateSchedule) {
-				skipStaleScheduleCleanup = true
-			}
+			syncSchedules(f)
 		}
-		if a.dynamicLoading {
-			loaded, err := a.loadTenantModules(ctx, args)
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("couldn't load dynamic modules: %v", err))
-				// The desired fallback schedules are unknown; preserve existing ones.
-				skipStaleScheduleCleanup = true
-			} else {
-				for _, features := range loaded {
-					materializedViewDeclarationsForTenant = append(
-						materializedViewDeclarationsForTenant,
-						materializedViewDeclarations(features.Name, features.Module, args)...,
-					)
-					// TEMPORARY WORKAROUND: only explicit opt-ins supply dynamic
-					// schedules for the default tenant. Other providers keep their
-					// existing behavior until general schedule support is fixed.
-					if fallback, ok := features.Module.(defaultTenantScheduleFallback); ok && fallback.DefaultTenantScheduleFallback() {
-						if !a.syncModuleSchedules(ctx, tc, taskQueue, features.Name, features.Module, args, &desiredScheduleIDs, &updatedScheduleIDs, &errs, a.tenantWorkflowExecutor.CreateOrUpdateSchedule) {
-							skipStaleScheduleCleanup = true
-						}
-					}
-				}
+	}
+	if !isDefault || a.dynamicLoading {
+		loaded, err := a.loadTenantModules(ctx, args)
+		if err != nil {
+			// The desired schedules are unknown; preserve existing ones.
+			if isDefault {
+				err = fmt.Errorf("couldn't load dynamic modules: %w", err)
+			}
+			errs = append(errs, err.Error())
+			skipStaleScheduleCleanup = true
+		}
+		for _, f := range loaded {
+			materializedViewDeclarationsForTenant = append(materializedViewDeclarationsForTenant, materializedViewDeclarations(f.Name, f.Module, args)...)
+			fallback, ok := f.Module.(defaultTenantScheduleFallback)
+			if !isDefault || (ok && fallback.DefaultTenantScheduleFallback()) {
+				syncSchedules(f)
 			}
 		}
 	}
@@ -252,11 +252,15 @@ func (a *moduleScheduleSyncActivities) loadTenantModules(ctx context.Context, ar
 
 	parsedOpts := parseDynamicDefinitionOptions(a.opts...)
 	// Reconciliation only needs module definitions; real infra is already owned by the static load.
-	l := modules.NewLoader(moduleSpecs(parsed, NoopModuleInfra(), parsedOpts.additionalSpecs...)...)
+	infra := NoopModuleInfra()
+	infra.build = admissionOnly
+	infra.scheduleConfigs = make(map[string]modules.ModuleConfig)
+	l := modules.NewLoader(moduleSpecs(parsed, infra, parsedOpts.additionalSpecs...)...)
 	loaded, err := l.LoadAll()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load modules for tenant %s: %w", args.TenantUUID, err)
 	}
+	collectSchedules(loaded, infra.scheduleConfigs, a.w)
 	// This build leaves placeholders unresolved, so a skip that depends on a
 	// resolved secret shows only in the HTTP mux build's report.
 	metricTenant := tenantcontext.ResolveMetricTenant(identity.TenantIdentity{TenantID: args.TenantID, TenantUUID: args.TenantUUID})
@@ -563,7 +567,7 @@ func RegisterModuleScheduleSync(
 	dcg DynamicConfigGetter,
 	s store.Store,
 	rt *scriptrt.Runtime,
-	staticModules *scriptrt.Modules,
+	staticModules *ModuleLoadResult,
 	tenantWorkflowExecutor *workflowexec.TenantExecutor,
 	materializedViewManager *core.MaterializedViewManager,
 	dynamicLoading bool,
@@ -576,7 +580,7 @@ func RegisterModuleScheduleSync(
 		w:                       w,
 		store:                   s,
 		rt:                      rt,
-		staticModules:           staticModules,
+		staticModules:           staticModules.scheduleModules,
 		tenantWorkflowExecutor:  tenantWorkflowExecutor,
 		materializedViewManager: materializedViewManager,
 		dynamicLoading:          dynamicLoading,

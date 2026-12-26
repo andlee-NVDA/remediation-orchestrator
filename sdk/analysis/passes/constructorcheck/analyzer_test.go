@@ -2626,6 +2626,9 @@ type Module interface{}
 type Loader struct{}
 type Infra struct{}
 
+type Spec[C ModuleConfig] struct { Activities func(C) error }
+func Register[C ModuleConfig](name string, spec Spec[C]) {}
+
 func RegisterConstruct[T any, PT interface {
 	*T
 	ModuleConfig
@@ -2677,6 +2680,16 @@ func diagnosticsContaining(diags []analysis.Diagnostic, substr string) int {
 
 func TestRegisteredConstructorLiteral(t *testing.T) {
 	for name, src := range map[string]string{
+		"spec callback": `package reg
+import "github.com/dsx-ai-factory/remediation-orchestrator/modules"
+` + registeredModuleHeader + `
+func init() {
+	modules.Register("x", modules.Spec[*Config]{Activities: func(*Config) error {
+		go func() {}()
+		return nil
+	}})
+}
+`,
 		"literal in init": `package reg
 import "github.com/dsx-ai-factory/remediation-orchestrator/modules"
 ` + registeredModuleHeader + `
@@ -3059,6 +3072,7 @@ func init() {
 
 func TestIsRegistrationFunc(t *testing.T) {
 	for name, want := range map[string]bool{
+		"Register":                 true,
 		"RegisterConstruct":        true,
 		"RegisterFamily":           true,
 		"RegisterModuleDescriptor": false,
