@@ -17,7 +17,6 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 )
@@ -75,8 +74,15 @@ func (c ModuleConfig) Validate() error {
 }
 
 func init() {
-	modules.RegisterConstruct(ModuleName, func(cfg *ModuleConfig, _ *modules.Loader, _ modules.Infra, w worker.Worker) (scriptrt.Module, error) {
-		return NewModule(cfg, w)
+	modules.Register(ModuleName, modules.Spec[*ModuleConfig]{
+		Starlark: akamaiStarlark,
+		Activities: func(cfg *ModuleConfig, _ modules.Infra, w worker.ActivityRegistrar) error {
+			client := newAPIClient(cfg.WithDefaults())
+			requestAttempt.Register(w, client.attempt)
+			uploadAttachment.Register(w, client.attempt)
+			waitForState.Register(w, client.waitForState)
+			return nil
+		},
 	})
 	modules.RegisterModuleDescriptor(ModuleName, modules.ModuleRegistration{
 		ParseConfig: func(raw json.RawMessage) (modules.ModuleConfig, error) {
@@ -95,51 +101,30 @@ func init() {
 	})
 }
 
-type module struct {
-	attempt temporalutil.ExecuteActivityFunc[request, result]
-	upload  temporalutil.ExecuteActivityFunc[request, result]
-	wait    temporalutil.ExecuteActivityFunc[request, result]
-}
-
-// NewModule validates local config and registers single-attempt activities.
-func NewModule(config *ModuleConfig, w worker.Worker) (*module, error) {
-	if config == nil {
-		return nil, errors.New("Akamai module config is nil")
-	}
-	c := config.WithDefaults()
-	if err := c.Validate(); err != nil {
-		return nil, err
-	}
-	client := newAPIClient(c)
-	m := &module{}
+var (
 	// Provider writes have no idempotency key; lost responses require reconciliation.
-	single := temporalutil.WithActivityRetryPolicy(&temporal.RetryPolicy{MaximumAttempts: 1})
-	m.attempt = temporalutil.RegisterActivity(w, ModuleName, "request_attempt", client.attempt, temporalutil.DefaultFastTimeout, single)
-	m.upload = temporalutil.RegisterActivity(w, ModuleName, "upload_attachment", client.attempt, temporalutil.DefaultSlowTimeout, single)
-	m.wait = temporalutil.RegisterActivity(w, ModuleName, "wait_for_state", client.waitForState, temporalutil.DefaultFastTimeout)
-	return m, nil
-}
+	singleAttempt    = temporalutil.WithActivityRetryPolicy(&temporal.RetryPolicy{MaximumAttempts: 1})
+	requestAttempt   = temporalutil.DefineActivity[request, result](ModuleName, "request_attempt", temporalutil.DefaultFastTimeout, singleAttempt)
+	uploadAttachment = temporalutil.DefineActivity[request, result](ModuleName, "upload_attachment", temporalutil.DefaultSlowTimeout, singleAttempt)
+	waitForState     = temporalutil.DefineActivity[request, result](ModuleName, "wait_for_state", temporalutil.DefaultFastTimeout)
+)
 
-func (*module) Doc() string {
-	return "Breakfix for an existing Linode instance: power actions, guarded LKE node recycling, repair tickets. Uncertain mutations require reconciliation before retrying."
-}
-
-func (m *module) execute(ctx workflow.Context, r request) (*result, error) {
+func execute(ctx workflow.Context, r request) (*result, error) {
 	spec, err := r.spec()
 	if err != nil {
 		return nil, err
 	}
 	mutation := spec.method != http.MethodGet
-	fn := m.attempt
-	retry := temporalutil.DefaultRetryPolicy
-	// Temporal retries activity timeouts, which cannot prove a write was unsent.
-	if mutation {
-		retry = &temporal.RetryPolicy{MaximumAttempts: 1}
-	}
+	activity := requestAttempt
 	if r.Action == "attach_support_ticket_file" {
-		fn = m.upload
+		activity = uploadAttachment
 	}
-	v, err := fn(ctx, r, temporalutil.WithActivityRetryPolicy(retry)).Get(ctx)
+	// Only reads can safely retry an ambiguous timeout.
+	var opts []temporalutil.ActivityOption
+	if !mutation {
+		opts = append(opts, temporalutil.WithDefaultRetryPolicy())
+	}
+	v, err := activity.Execute(ctx, r, opts...).Get(ctx)
 	if !mutation && temporal.IsTimeoutError(err) && ctx.Err() == nil {
 		return nil, failure("ProviderUnavailable", "provider read timed out")
 	}
@@ -180,24 +165,24 @@ func checkNode(ctx workflow.Context, clusterID int64, nodeID string, instanceID 
 }
 
 // The API has no conditional recycle, so repair ownership must be serialized.
-func (m *module) recycle(ctx workflow.Context, r request) (*SubmissionReceipt, error) {
+func recycle(ctx workflow.Context, r request) (*SubmissionReceipt, error) {
 	if _, e := r.spec(); e != nil {
 		return nil, e
 	}
-	if _, _, e := checkNode(ctx, r.ClusterID, r.NodeID, r.InstanceID, m.execute); e != nil {
+	if _, _, e := checkNode(ctx, r.ClusterID, r.NodeID, r.InstanceID, execute); e != nil {
 		return nil, e
 	}
-	v, e := m.execute(ctx, r)
+	v, e := execute(ctx, r)
 	if e != nil {
 		return nil, e
 	}
 	return v.Receipt, nil
 }
 
-func (m *module) resolve(ctx workflow.Context, instanceID int64, clusterID *int64) (workerRef *LKEWorkerRef, err error) {
+func resolve(ctx workflow.Context, instanceID int64, clusterID *int64) (workerRef *LKEWorkerRef, err error) {
 	bytesRead := 0
 	read := func(ctx workflow.Context, r request) (*result, error) {
-		v, err := m.execute(ctx, r)
+		v, err := execute(ctx, r)
 		if err != nil {
 			return nil, err
 		}
@@ -314,36 +299,36 @@ func waitDurations(timeout, interval string) (time.Duration, time.Duration, erro
 	return t, p, nil
 }
 
-func (m *module) waitInstance(ctx workflow.Context, id int64, state, timeout, interval string) (*Instance, error) {
+func waitInstance(ctx workflow.Context, id int64, state, timeout, interval string) (*Instance, error) {
 	if id <= 0 || (state != "running" && state != "offline") {
 		return nil, invalid("instance_id must be positive and state must be running or offline")
 	}
-	v, err := m.waitState(ctx, request{Action: "get_instance", InstanceID: id, State: state}, timeout, interval)
+	v, err := waitState(ctx, request{Action: "get_instance", InstanceID: id, State: state}, timeout, interval)
 	if err != nil {
 		return nil, err
 	}
 	return v.Instance, nil
 }
 
-func (m *module) waitTicketClosed(ctx workflow.Context, id int64, timeout, interval string) (*Ticket, error) {
+func waitTicketClosed(ctx workflow.Context, id int64, timeout, interval string) (*Ticket, error) {
 	if id <= 0 {
 		return nil, invalid("ticket_id must be positive")
 	}
-	v, err := m.waitState(ctx, request{Action: "get_support_ticket", TicketID: id, State: "closed"}, timeout, interval)
+	v, err := waitState(ctx, request{Action: "get_support_ticket", TicketID: id, State: "closed"}, timeout, interval)
 	if err != nil {
 		return nil, err
 	}
 	return v.Ticket, nil
 }
 
-func (m *module) waitState(ctx workflow.Context, r request, timeout, interval string) (*result, error) {
+func waitState(ctx workflow.Context, r request, timeout, interval string) (*result, error) {
 	budget, period, err := waitDurations(timeout, interval)
 	if err != nil {
 		return nil, err
 	}
 	deadline := workflow.Now(ctx).Add(budget)
 	r.PollInterval = period
-	v, err := m.wait(ctx, r,
+	v, err := waitForState.Execute(ctx, r,
 		temporalutil.WithActivityStartToCloseTimeout(min(budget, temporalutil.DefaultFastTimeout.StartToClose)),
 		temporalutil.WithActivityScheduleToCloseTimeout(budget),
 		temporalutil.WithActivityRetryPolicy(&temporal.RetryPolicy{InitialInterval: period, BackoffCoefficient: 1, MaximumInterval: period}),

@@ -57,14 +57,16 @@ func TestRegistrationAndOnboarding(t *testing.T) {
 		t.Fatal("provider module should only load when configured")
 	}
 	w := &recordingWorker{Worker: worker.NewMockWorker(), activities: make(map[string]any)}
-	if _, e = reg.Construct(&ModuleConfig{Token: "read-only-token"}, nil, modules.Infra{}, w); e != nil {
+	if e = reg.Spec.Activities(&ModuleConfig{Token: "read-only-token"}, modules.Infra{}, w); e != nil {
 		t.Fatal(e)
 	}
 	if len(w.activities) != 3 || w.workflows != 0 {
 		t.Fatalf("construction registered unexpected pollers: activities=%d workflows=%d", len(w.activities), w.workflows)
 	}
-	if _, e = NewModule(nil, w); e == nil {
-		t.Fatal("nil config accepted")
+	for _, name := range []string{"akamai/request_attempt", "akamai/upload_attachment", "akamai/wait_for_state"} {
+		if w.activities[name] == nil {
+			t.Errorf("missing activity %s", name)
+		}
 	}
 }
 
