@@ -18,6 +18,18 @@ type HasStarTypes interface {
 	StarTypes() []StarType
 }
 
+// StarlarkDef describes a module shared by all sessions. Treat its dictionary,
+// types and their contents as read-only after registration.
+type StarlarkDef struct {
+	Doc   string
+	Dict  StarDict
+	Types []StarType
+}
+
+func (d StarlarkDef) Module() Module {
+	return ModuleFunc(d.Doc, func(*Session, *slog.Logger) StarDict { return d.Dict }, d.Types...)
+}
+
 type Modules struct {
 	namedModules   map[string]Module
 	builtinModules []Module
