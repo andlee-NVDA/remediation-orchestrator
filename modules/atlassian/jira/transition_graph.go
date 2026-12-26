@@ -20,6 +20,16 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 )
 
+// A retry reruns every request in the graph, so give up after a few
+// attempts rather than retrying for the hours DefaultSlowTimeout allows.
+var transitionGraphActivity = temporalutil.DefineActivity[transitionGraphArgs, transitionGraphResult](ModuleName, ActivityTransitionGraph, temporalutil.DefaultSlowTimeout,
+	temporalutil.WithActivityRetryPolicy(&temporal.RetryPolicy{
+		InitialInterval:    5 * time.Second,
+		BackoffCoefficient: 2,
+		MaximumAttempts:    3,
+	}),
+	temporalutil.WithActivityScheduleToCloseTimeout(20*time.Minute))
+
 // A Jira project maps each of its issue types to one workflow, so every work
 // item of a given project and issue type shares the same transition graph.
 
@@ -52,17 +62,7 @@ type (
 )
 
 func executeTransitionGraph(ctx workflow.Context, connectionName, projectKey, issueTypeID string) (map[string][]string, error) {
-	// A retry reruns every request in the graph, so give up after a few
-	// attempts rather than retrying for the hours DefaultSlowTimeout allows.
-	fn := temporalutil.NewExecuteActivityFunc[transitionGraphArgs, transitionGraphResult](
-		ModuleName, ActivityTransitionGraph, nil, temporalutil.DefaultSlowTimeout,
-		temporalutil.WithActivityRetryPolicy(&temporal.RetryPolicy{
-			InitialInterval:    5 * time.Second,
-			BackoffCoefficient: 2,
-			MaximumAttempts:    3,
-		}),
-		temporalutil.WithActivityScheduleToCloseTimeout(20*time.Minute))
-	result, err := fn(ctx, transitionGraphArgs{
+	result, err := transitionGraphActivity.Execute(ctx, transitionGraphArgs{
 		Connection:  &Connection{Name: connectionName},
 		ProjectKey:  projectKey,
 		IssueTypeID: issueTypeID,
@@ -73,8 +73,8 @@ func executeTransitionGraph(ctx workflow.Context, connectionName, projectKey, is
 	return result.Graph, nil
 }
 
-func registerTransitionGraphActivity(w worker.Worker, clients *jiraClientProvider) {
-	temporalutil.RegisterActivity(w, string(ModuleName), ActivityTransitionGraph, func(ctx context.Context, args transitionGraphArgs) (*transitionGraphResult, error) {
+func registerTransitionGraphActivity(w worker.ActivityRegistrar, clients *jiraClientProvider) {
+	transitionGraphActivity.Register(w, func(ctx context.Context, args transitionGraphArgs) (*transitionGraphResult, error) {
 		client, err := clients.Client(ctx, args.Connection.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create client: %w", err)
@@ -84,7 +84,7 @@ func registerTransitionGraphActivity(w worker.Worker, clients *jiraClientProvide
 			return nil, err
 		}
 		return &transitionGraphResult{Graph: graph}, nil
-	}, temporalutil.DefaultSlowTimeout)
+	})
 }
 
 // transitionGraph reads the full workflow definition when the connection is

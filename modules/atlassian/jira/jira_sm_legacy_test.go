@@ -531,7 +531,7 @@ func TestWaitForChangeRetryReceivesOriginalRequest(t *testing.T) {
 					),
 				}
 			},
-			(&Module{}).StarTypes()...,
+			jiraStarlark.Types...,
 		)),
 	))
 	session, err := rt.LoadScript(&scriptrt.Script{
