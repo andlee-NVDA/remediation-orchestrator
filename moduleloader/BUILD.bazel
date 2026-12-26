@@ -87,7 +87,9 @@ go_test(
     embed = [":moduleloader"],
     deps = [
         "//modules",
+        "//modules/akamai",
         "//modules/atlassian/jira",
+        "//modules/kv",
         "//sdk/core",
         "//sdk/scriptrt",
         "//sdk/store/mockstore",

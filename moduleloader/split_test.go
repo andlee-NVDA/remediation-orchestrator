@@ -8,26 +8,72 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
 	historypb "go.temporal.io/api/history/v1"
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/testsuite"
 	temporalworker "go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules"
+	_ "github.com/dsx-ai-factory/remediation-orchestrator/modules/akamai"
+	_ "github.com/dsx-ai-factory/remediation-orchestrator/modules/kv"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/core"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker/workertest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
+
+func TestKVWorkflowBindings(t *testing.T) {
+	checkSplitModule(t, "kv", "datacenter='workflow'\n[modules.kv]", `kv.get("collection", "key")`,
+		"356993164cd88218d68273166e63e690b984e1b61a47cdde1f64c1bebab7a592")
+}
+
+func TestAkamaiWorkflowBindings(t *testing.T) {
+	checkSplitModule(t, "akamai", `[modules.akamai]
+base_url="https://unused.example.org/v4"
+token="alternate"
+request_timeout="5s"`, `akamai.reboot_instance(42)`,
+		"465d6029bbc5bd09038d4947035485a82d6c099ebd38be97700cc612ef4a832c")
+}
+
+func TestAkamaiActivityUsesItsOwnConfig(t *testing.T) {
+	if _, _, err := ConstructDocsRuntimeFromTOML(slog.Default(), "[modules.akamai]"); err == nil || !strings.Contains(err.Error(), "token is required") {
+		t.Fatalf("missing token: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/v4/linode/instances/42/reboot" || r.Header.Get("Authorization") != "Bearer activity" {
+			t.Error("unexpected reboot request or authorization")
+		}
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	config := fmt.Sprintf("[modules.akamai]\nbase_url=%q\ntoken='activity'", server.URL+"/v4")
+	build, err := buildDynamicActivity("tenant", config, NoopModuleInfra())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, ok := build.activities["akamai"].Get("request_attempt")
+	if !ok {
+		t.Fatal("missing request activity")
+	}
+	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: "akamai/request_attempt"})
+	if _, err := env.ExecuteActivity("akamai/request_attempt", map[string]any{"Action": "reboot_instance", "InstanceID": 42}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestJiraWorkflowBindings(t *testing.T) {
 	checkSplitModule(t, "jira", `[modules.jira]
@@ -39,23 +85,33 @@ authentication.basic.password="unused"`, `jira.open("example").workitems("projec
 		"bad78147a9edd3579950d0665305ffa0071c2b1889ef175ec0e966a4b686229f")
 }
 
-func forbidConfiguredCallbacks(t *testing.T, name string) {
-	r, ok := modules.LookupConstruct(name)
-	if !ok || r.Spec == nil {
-		t.Fatalf("missing spec for %s", name)
-	}
-	original := *r.Spec
-	t.Cleanup(func() { *r.Spec = original })
-	r.Spec.Activities = func(modules.ModuleConfig, modules.Infra, worker.ActivityRegistrar) error {
-		panic("workflow built configured activities for " + name)
-	}
-	r.Spec.Schedules = func(modules.ModuleConfig, modules.ScheduleEnv) []client.ScheduleOptions {
-		panic("workflow built schedules for " + name)
+func forbidConfiguredCallbacks(t *testing.T) {
+	for _, name := range []string{"kv", "akamai", "jira"} {
+		r, ok := modules.LookupConstruct(name)
+		if !ok || r.Spec == nil {
+			t.Fatalf("missing spec for %s", name)
+		}
+		original := *r.Spec
+		t.Cleanup(func() { *r.Spec = original })
+		r.Spec.Activities = func(modules.ModuleConfig, modules.Infra, worker.ActivityRegistrar) error {
+			panic("workflow built configured activities for " + name)
+		}
+		r.Spec.Schedules = func(modules.ModuleConfig, modules.ScheduleEnv) []client.ScheduleOptions {
+			panic("workflow built schedules for " + name)
+		}
 	}
 }
 
 func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
-	forbidConfiguredCallbacks(t, name)
+	for _, other := range []string{"kv", "akamai", "jira"} {
+		if other != name {
+			config += "\n[modules." + other + "]"
+			if other == "akamai" {
+				config += "\ntoken='unused'"
+			}
+		}
+	}
+	forbidConfiguredCallbacks(t)
 
 	infra := NoopModuleInfra()
 	rt, features, err := ConstructDocsRuntimeFromTOML(infra.Logger, config)
@@ -114,9 +170,12 @@ func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
 		return nil, nil
 	})
 	// Histories recorded with legacy constructors, stripped of worker and server identities.
-	// The poller loads helper.star, matches TEST-1 and dispatches callback
-	// via core/execute_workflow without a live store or worker.
-	modes := []string{"static", "dynamic", "dynamic-altered", "poller", "poller-altered"}
+	modes := []string{"static", "dynamic", "dynamic-altered"}
+	if name == "jira" {
+		// The poller loads helper.star, matches TEST-1 and dispatches callback
+		// via core/execute_workflow without a live store or worker.
+		modes = append(modes, "poller", "poller-altered")
+	}
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			data, err := os.ReadFile("testdata/" + name + "_" + strings.TrimSuffix(mode, "-altered") + ".json")
@@ -207,8 +266,45 @@ func (o *checkOutbound) ExecuteActivity(ctx workflow.Context, name string, args 
 	return o.Next.ExecuteActivity(ctx, name, args...)
 }
 
+func TestKVActivityRegistration(t *testing.T) {
+	const config = "datacenter='activity'\n[modules.kv]"
+	r, _ := modules.LookupConstruct("kv")
+	register := r.Spec.Activities
+	t.Cleanup(func() { r.Spec.Activities = register })
+	r.Spec.Activities = func(cfg modules.ModuleConfig, infra modules.Infra, w worker.ActivityRegistrar) error {
+		if _, full := w.(worker.Worker); full || infra.Core != nil || infra.Config.Datacenter != "activity" {
+			t.Fatal("expected activity configuration without Core")
+		}
+		return register(cfg, infra, w)
+	}
+	infra := NoopModuleInfra()
+	build, err := buildDynamicActivity("tenant", config, infra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := NewConfigFromTOML(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := workertest.NewRecordingWorker()
+	m := &core.Maestro{Worker: w, Runtime: scriptrt.NewRuntime(infra.Logger), TenantWorkflowExecutor: infra.TenantWorkflowExecutor}
+	result, err := NewModulesFromParsedTOMLConfig(t.Context(), parsed, nil, nil, infra.Logger, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Modules.ModuleLoaded("kv") {
+		t.Fatal("kv bindings missing at startup")
+	}
+	for _, name := range []string{"get", "set", "exists", "delete", "list"} {
+		if _, ok := build.activities["kv"].Get(name); !ok || w.Activities["kv/"+name] == nil {
+			t.Errorf("missing kv/%s", name)
+		}
+	}
+}
+
 func TestStandaloneModuleRegistrations(t *testing.T) {
-	parsed, err := NewConfigFromTOML(`[modules.jira.connections.test]
+	parsed, err := NewConfigFromTOML(`[modules.kv]
+[modules.jira.connections.test]
 url="https://jira.example.org"
 authentication.basic.username="test"
 authentication.basic.password="test"`)
@@ -221,16 +317,18 @@ authentication.basic.password="test"`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := loader.LoadByName("jira")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, module := range []modules.ModuleFeatures{f, features["jira"]} {
-		if _, ok := module.Activities.Get("serverinfo"); !ok {
-			t.Error("missing jira/serverinfo")
+	for name, activityName := range map[string]string{"kv": "get", "jira": "serverinfo"} {
+		f, loadErr := loader.LoadByName(name)
+		if loadErr != nil {
+			t.Fatal(loadErr)
 		}
-		if _, ok := module.Workflows.Get("on_jira_request_query_poller"); !ok {
-			t.Error("missing Jira request poller")
+		for _, module := range []modules.ModuleFeatures{f, features[name]} {
+			if _, ok := module.Activities.Get(activityName); !ok {
+				t.Errorf("missing %s/%s", name, activityName)
+			}
+			if _, ok := module.Workflows.Get("on_jira_request_query_poller"); name == "jira" && !ok {
+				t.Error("missing Jira request poller")
+			}
 		}
 	}
 }

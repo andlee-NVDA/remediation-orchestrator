@@ -4,19 +4,18 @@
 package akamai
 
 import (
-	"log/slog"
-
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
 
-func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
-	return scriptrt.StarDict{
+var akamaiStarlark = scriptrt.StarlarkDef{
+	Doc: "Breakfix for an existing Linode instance: power actions, guarded LKE node recycling, repair tickets. Uncertain mutations require reconciliation before retrying.",
+	Dict: scriptrt.StarDict{
 		"list_instances": scriptrt.MakeStarFn("Read one page of Linode inventory for a stack-owned registry collector; inspect page issues before publishing.", pageParams, []scriptrt.Return{{Name: "page", Doc: "Instances, pagination metadata, and rejected rows."}},
 			func(ctx workflow.Context, pageNumber, pageSize int64) (*InstancePage, error) {
-				v, err := m.execute(ctx, request{Action: "list_instances", Page: pageNumber, PageSize: pageSize})
+				v, err := execute(ctx, request{Action: "list_instances", Page: pageNumber, PageSize: pageSize})
 				if err != nil {
 					return nil, err
 				}
@@ -27,17 +26,17 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 			if err != nil {
 				return nil, err
 			}
-			v, err := m.execute(ctx, request{Action: "get_instance", InstanceID: id})
+			v, err := execute(ctx, request{Action: "get_instance", InstanceID: id})
 			if err != nil {
 				return nil, err
 			}
 			return v.Instance, nil
 		}),
-		"reboot_instance": m.powerFunction("reboot_instance", "Submit a VM reboot; verify a changed boot identity separately."),
-		"start_instance":  m.powerFunction("start_instance", "Submit a VM boot; workload readiness must be checked separately."),
+		"reboot_instance": powerFunction("reboot_instance", "Submit a VM reboot; verify a changed boot identity separately."),
+		"start_instance":  powerFunction("start_instance", "Submit a VM boot; workload readiness must be checked separately."),
 		"stop_instance": scriptrt.MakeStarFn("Submit a VM shutdown.", []scriptrt.Param{{Name: "instance_id", Doc: "Positive Linode instance ID."}}, receiptReturn,
 			func(ctx workflow.Context, id starlark.Value) (*SubmissionReceipt, error) {
-				return m.power(ctx, "stop_instance", id, starlark.None)
+				return power(ctx, "stop_instance", id, starlark.None)
 			}),
 		"recycle_lke_node": scriptrt.MakeStarFn("Recycle LKE node. Erases node local storage; preflight checks are not atomic and do not guarantee different hardware.", []scriptrt.Param{{Name: "cluster_id", Doc: "cluster id."}, {Name: "node_id", Doc: "node id."}, {Name: "expected_instance_id", Doc: "expected instance id."}}, []scriptrt.Return{{Name: "result", Doc: "Provider SubmissionReceipt result."}}, func(ctx workflow.Context, clusterID starlark.Value, nodeID string, expectedInstanceID starlark.Value) (*SubmissionReceipt, error) {
 			r := request{Action: "recycle_lke_node"}
@@ -52,7 +51,7 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 				return nil, err
 			}
 			r.InstanceID = expectedInstanceIDValue
-			return m.recycle(ctx, r)
+			return recycle(ctx, r)
 		}),
 		"create_support_ticket": scriptrt.MakeStarFn("Create a support ticket; reconcile an uncertain submission before retrying.", []scriptrt.Param{{Name: "summary", Doc: "summary."}, {Name: "description", Doc: "description."}, {Name: "instance_id", Doc: "instance id.", Optional: true, Default: starlark.None}, {Name: "lke_cluster_id", Doc: "lke cluster id.", Optional: true, Default: starlark.None}, {Name: "severity", Doc: "Optional severity from 1 to 4.", Optional: true, Default: starlark.None}}, []scriptrt.Return{{Name: "result", Doc: "Provider Ticket result."}}, func(ctx workflow.Context, summary string, description string, instanceID starlark.Value, lkeClusterID starlark.Value, severity starlark.Value) (*Ticket, error) {
 			r := request{Action: "create_support_ticket"}
@@ -77,7 +76,7 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 				return nil, err
 			}
 			r.Severity = severityValue
-			v, err := m.execute(ctx, r)
+			v, err := execute(ctx, r)
 			if err != nil {
 				return nil, err
 			}
@@ -88,7 +87,7 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 			if err != nil {
 				return nil, err
 			}
-			v, err := m.execute(ctx, request{Action: "attach_support_ticket_file", TicketID: id, File: file})
+			v, err := execute(ctx, request{Action: "attach_support_ticket_file", TicketID: id, File: file})
 			if err != nil {
 				return nil, err
 			}
@@ -99,7 +98,7 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 			if err != nil {
 				return nil, err
 			}
-			v, err := m.execute(ctx, request{Action: "get_support_ticket", TicketID: id})
+			v, err := execute(ctx, request{Action: "get_support_ticket", TicketID: id})
 			if err != nil {
 				return nil, err
 			}
@@ -114,14 +113,14 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 			if e != nil {
 				return nil, e
 			}
-			return m.resolve(ctx, i, c)
+			return resolve(ctx, i, c)
 		}),
 		"wait_for_instance_state": scriptrt.MakeStarFn("Wait for running or offline. An already matching state is not proof that a reboot completed.", []scriptrt.Param{{Name: "instance_id", Doc: "Instance ID."}, {Name: "state", Doc: "running or offline."}, {Name: "timeout", Doc: "Total wait budget.", Optional: true, Default: "10m"}, {Name: "poll_interval", Doc: "Time between reads.", Optional: true, Default: "15s"}}, []scriptrt.Return{{Name: "instance", Doc: "Matching instance."}}, func(ctx workflow.Context, id starlark.Value, state, timeout, interval string) (*Instance, error) {
 			i, e := positiveID(id)
 			if e != nil {
 				return nil, e
 			}
-			return m.waitInstance(ctx, i, state, timeout, interval)
+			return waitInstance(ctx, i, state, timeout, interval)
 		}),
 		"list_lke_node_pools": scriptrt.MakeStarFn("Read one page of LKE worker pools for identity joins and replacement observation.", append([]scriptrt.Param{{Name: "cluster_id", Doc: "Provider LKE cluster ID."}}, pageParams...), []scriptrt.Return{{Name: "page", Doc: "Pools and provider pagination metadata."}},
 			func(ctx workflow.Context, cluster starlark.Value, pageNumber, pageSize int64) (*LKENodePoolPage, error) {
@@ -129,7 +128,7 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 				if err != nil {
 					return nil, err
 				}
-				v, err := m.execute(ctx, request{Action: "list_lke_node_pools", ClusterID: id, Page: pageNumber, PageSize: pageSize})
+				v, err := execute(ctx, request{Action: "list_lke_node_pools", ClusterID: id, Page: pageNumber, PageSize: pageSize})
 				if err != nil {
 					return nil, err
 				}
@@ -141,7 +140,7 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 				if err != nil {
 					return nil, err
 				}
-				v, err := m.execute(ctx, request{Action: "get_lke_node", ClusterID: id, NodeID: node})
+				v, err := execute(ctx, request{Action: "get_lke_node", ClusterID: id, NodeID: node})
 				if err != nil {
 					return nil, err
 				}
@@ -152,13 +151,10 @@ func (m *module) ToStarDict(*scriptrt.Session, *slog.Logger) scriptrt.StarDict {
 			if err != nil {
 				return nil, err
 			}
-			return m.waitTicketClosed(ctx, id, timeout, interval)
+			return waitTicketClosed(ctx, id, timeout, interval)
 		}),
-	}
-}
-
-func (*module) StarTypes() []scriptrt.StarType {
-	return []scriptrt.StarType{
+	},
+	Types: []scriptrt.StarType{
 		scriptrt.MakeStarTypeWithName("Rejected inventory row.", &PageIssue{}, ModuleName+".PageIssue"),
 		scriptrt.MakeStarTypeWithName("One page of Linode inventory.", &InstancePage{}, ModuleName+".InstancePage"),
 		scriptrt.MakeStarTypeWithName("Current managed worker.", &LKENode{}, ModuleName+".LKENode"),
@@ -169,7 +165,7 @@ func (*module) StarTypes() []scriptrt.StarType {
 		scriptrt.MakeStarTypeWithName("Support ticket entity.", &Entity{}, ModuleName+".Entity"),
 		scriptrt.MakeStarTypeWithName("Provider support ticket.", &Ticket{}, ModuleName+".Ticket"),
 		scriptrt.MakeStarTypeWithName("Submission acknowledgement, not completion.", &SubmissionReceipt{}, ModuleName+".SubmissionReceipt"),
-	}
+	},
 }
 
 func positiveID(v starlark.Value) (int64, error) {
@@ -200,16 +196,16 @@ var (
 	receiptReturn = []scriptrt.Return{{Name: "receipt", Doc: "Submission acknowledgement; not completion."}}
 )
 
-func (m *module) powerFunction(action, doc string) scriptrt.StarValue {
+func powerFunction(action, doc string) scriptrt.StarValue {
 	return scriptrt.MakeStarFn(doc, []scriptrt.Param{
 		{Name: "instance_id", Doc: "Positive Linode instance ID."},
 		{Name: "config_id", Doc: "Optional boot configuration ID.", Optional: true, Default: starlark.None},
 	}, receiptReturn, func(ctx workflow.Context, id, config starlark.Value) (*SubmissionReceipt, error) {
-		return m.power(ctx, action, id, config)
+		return power(ctx, action, id, config)
 	})
 }
 
-func (m *module) power(ctx workflow.Context, action string, id, config starlark.Value) (*SubmissionReceipt, error) {
+func power(ctx workflow.Context, action string, id, config starlark.Value) (*SubmissionReceipt, error) {
 	instanceID, err := positiveID(id)
 	if err != nil {
 		return nil, err
@@ -218,7 +214,7 @@ func (m *module) power(ctx workflow.Context, action string, id, config starlark.
 	if err != nil {
 		return nil, err
 	}
-	v, err := m.execute(ctx, request{Action: action, InstanceID: instanceID, ConfigID: configID})
+	v, err := execute(ctx, request{Action: action, InstanceID: instanceID, ConfigID: configID})
 	if err != nil {
 		return nil, err
 	}
