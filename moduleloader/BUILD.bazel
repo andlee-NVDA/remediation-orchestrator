@@ -88,6 +88,7 @@ go_test(
     deps = [
         "//modules",
         "//modules/atlassian/jira",
+        "//modules/kv",
         "//sdk/core",
         "//sdk/scriptrt",
         "//sdk/store/mockstore",
