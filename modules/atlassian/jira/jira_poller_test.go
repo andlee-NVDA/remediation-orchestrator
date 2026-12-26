@@ -9,12 +9,12 @@ import (
 	"slices"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
 
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/signalstore"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker/workertest"
 )
@@ -24,12 +24,8 @@ func TestJiraPollerBatches(t *testing.T) {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			w := workertest.NewRecordingWorker()
-			ss := signalstore.New(&signalstore.ModuleConfig{}, w, nil, nil, "")
-			m := &Module{}
-			m.registerWorkItemCaseJQLPoller(w, ss, 5*time.Minute)
-			reg := m.caseJQLPollerReg
-			if reg.WorkflowName != "jira/workitem.case_jql_poller" || reg.ScheduleID != "schedule_jira/workitem.case_jql_poller" || reg.PollingInterval != 5*time.Minute {
-				t.Fatalf("changed poller registration: %+v", reg)
+			if err := registerWorkflows(modules.WorkflowRegistrar{RegisterWorkflow: w.RegisterWorkflow, Has: func(name string) bool { return name == signalstore.ModuleName }}); err != nil {
+				t.Fatal(err)
 			}
 			rows := make([]signalstore.Signal, count)
 			for i := range rows {
@@ -72,7 +68,7 @@ func TestJiraPollerBatches(t *testing.T) {
 				}
 				return result, nil
 			}, activity.RegisterOptions{Name: "jira/workitem.case_jql_match"})
-			env.ExecuteWorkflow(w.Workflows[reg.WorkflowName])
+			env.ExecuteWorkflow(w.Workflows["jira/workitem.case_jql_poller"])
 			if err := env.GetWorkflowError(); err != nil {
 				t.Fatal(err)
 			}

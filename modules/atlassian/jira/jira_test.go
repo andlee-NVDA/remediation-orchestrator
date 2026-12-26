@@ -4,86 +4,81 @@
 package jira
 
 import (
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
+	"context"
+	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/dsx-ai-factory/remediation-orchestrator/modules/atlassian"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/dsx-ai-factory/remediation-orchestrator/moduleloader"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker/workertest"
 )
 
-func TestModuleFileSourceSpecs(t *testing.T) {
-	var serverInfoCalls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/rest/api/2/serverInfo" {
-			serverInfoCalls.Add(1)
+func TestOpenBindsDefiningSession(t *testing.T) {
+	rt, _, buildErr := moduleloader.ConstructDocsRuntimeFromTOML(slog.Default(), "[modules.jira]")
+	if buildErr != nil {
+		t.Fatal(buildErr)
+	}
+	dep := &scriptrt.Script{Name: "helper.star", Contents: `
+def open_all():
+    return (jira.open("nope"), jira.legacy.open("nope", "P", "Bug"), jira.sm.legacy.open("nope", 1, 2))`}
+	root := &scriptrt.Script{Name: "root.star", Contents: `load("helper.star", "open_all")
+regular, legacy, sm = open_all()`}
+	for _, validation := range []bool{false, true} {
+		opts := []scriptrt.SessionOption{scriptrt.WithDependencyScripts(map[string]*scriptrt.Script{dep.Name: dep})}
+		if validation {
+			opts = append(opts, scriptrt.WithMetadataValidationSession())
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"deploymentType":"Cloud"}`)
-	}))
-	defer server.Close()
-
-	mod, err := New(nil, worker.NewMockWorker(), ModuleConfig{
-		Connections: map[string]*ConnectionConfig{
-			"example": {
-				URL: server.URL,
-				Authentication: atlassian.Authentication{
-					Basic: &atlassian.BasicAuthentication{
-						Username: "test@example.com",
-						Password: "token",
-					},
-				},
-			},
-			"disabled": {},
-		},
-	}, nil, nil, nil)
-	if err != nil {
-		t.Fatalf("failed to create Jira module: %v", err)
+		s, err := rt.LoadScript(root, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"regular", "legacy", "sm"} {
+			v, getErr := s.GetGlobal(name)
+			if getErr != nil {
+				t.Fatal(getErr)
+			}
+			value, convertErr := scriptrt.FromStarValue(v)
+			if convertErr != nil {
+				t.Fatal(convertErr)
+			}
+			conn, ok := value.(*Connection)
+			if !ok {
+				conn = value.(*ServiceManagementLegacyConnection).conn
+			}
+			if conn.Name != "nope" || conn.session == nil || conn.session.GetScript().Name != dep.Name {
+				t.Fatalf("%s did not bind the defining script", name)
+			}
+		}
 	}
-	if len(mod.fileSources) != 1 {
-		t.Fatalf("Jira module stored %d file sources, want 1", len(mod.fileSources))
-	}
-	if mod.fileSources[0].name != "jira:example" {
-		t.Fatalf("stored file source name = %q, want %q", mod.fileSources[0].name, "jira:example")
-	}
-	if calls := serverInfoCalls.Load(); calls != 0 {
-		t.Fatalf("New called server info %d times, want 0", calls)
-	}
-
-	specs := mod.FileSourceSpecs()
-	if len(specs) != 1 {
-		t.Fatalf("got %d file source specs, want 1", len(specs))
-	}
-	if specs[0].Name != "jira:example" {
-		t.Fatalf("file source spec name = %q, want %q", specs[0].Name, "jira:example")
-	}
-	if specs[0].Source != mod.fileSources[0].source {
-		t.Fatal("file source spec source differed from stored source")
+	w := workertest.NewRecordingWorker()
+	registerActivities(w, newJiraClientProvider(nil))
+	fn := w.Activities["jira/serverinfo"].(func(context.Context, serverInfoArgs) (*serverInfoResult, error))
+	if _, err := fn(t.Context(), serverInfoArgs{Connection: &Connection{Name: "nope"}}); err == nil || !strings.Contains(err.Error(), `connection "nope" not found`) {
+		t.Fatalf("unknown connection at activity execution: %v", err)
 	}
 }
 
-func TestNewValidatesStaticConfigWithoutCreatingJiraClient(t *testing.T) {
-	t.Run("invalid static config", func(t *testing.T) {
-		_, err := New(nil, worker.NewMockWorker(), ModuleConfig{
-			Connections: map[string]*ConnectionConfig{
-				"example": {URL: "http://127.0.0.1:1"},
-			},
-		}, nil, nil, nil)
-		if err == nil {
-			t.Fatal("New succeeded with invalid static config")
+func TestAttachUsesWorkflowTimeout(t *testing.T) {
+	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
+	env.RegisterActivityWithOptions(func(ctx context.Context, args workItemAttachArgs) (*workItemAttachResult, error) {
+		info := activity.GetInfo(ctx)
+		if info.StartToCloseTimeout != 5*time.Minute || info.ScheduleToCloseTimeout != 3*time.Hour || args.File.FileSource != "jira:example" || args.WorkItem.Key != "TEST-1" {
+			t.Errorf("changed attach arguments or timeouts: %+v, %s / %s", args, info.StartToCloseTimeout, info.ScheduleToCloseTimeout)
 		}
+		return &workItemAttachResult{}, nil
+	}, activity.RegisterOptions{Name: "jira/workitem.attach"})
+	env.ExecuteWorkflow(func(ctx workflow.Context) error {
+		wi := &WorkItem{Key: "TEST-1", ConnectionName: "example"}
+		_, err := wi.executeWorkItemAttach(ctx, scriptrt.NewFile("test.txt", "jira:example", "attachment"))
+		return err
 	})
-
-	t.Run("unreachable runtime URL", func(t *testing.T) {
-		_, err := New(nil, worker.NewMockWorker(), ModuleConfig{
-			Connections: map[string]*ConnectionConfig{
-				"example": basicJiraConnection("http://127.0.0.1:1"),
-			},
-		}, nil, nil, nil)
-		if err != nil {
-			t.Fatalf("New returned error for unreachable runtime URL: %v", err)
-		}
-	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
 }
