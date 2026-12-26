@@ -75,7 +75,6 @@ type ModuleInfra struct {
 	scheduleConfigs map[string]modules.ModuleConfig
 }
 
-// Only activity dispatch and static startup opt into configured callbacks.
 type moduleBuild int
 
 const (
@@ -83,6 +82,8 @@ const (
 	withActivities
 	withWorkflows
 	admissionOnly
+	// Unscoped loader inspection returns both activity and workflow registrations.
+	allRegistrations
 )
 
 // NoopModuleInfra returns a ModuleInfra with safe defaults for fields that are
@@ -90,8 +91,9 @@ const (
 // produce valid starlark bindings; actual work is dispatched via activities to
 // the Temporal worker where real infra is available.
 func NoopModuleInfra() ModuleInfra {
-	infra := ModuleInfra{Infra: modules.NoopInfra(), build: starlarkOnly}
+	infra := ModuleInfra{Infra: modules.NoopInfra(), build: allRegistrations}
 	infra.MetadataOnly = true
+	infra.RegisterFileSource = func(scriptrt.FileSourceSpec) {}
 	return infra
 }
 
@@ -371,6 +373,7 @@ func ConstructRuntimeFromTOML(logger *slog.Logger, configTOML string, tenantWork
 
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
 	infra := NoopModuleInfra()
+	infra.build = starlarkOnly
 	infra.TenantWorkflowExecutor = tenantWorkflowExecutor
 	rt, _, err := constructRuntimeFromParsedTOML(logger, parsed, infra, parsedOpts.additionalSpecs...)
 	if err != nil {
@@ -389,7 +392,9 @@ func ConstructDocsRuntimeFromTOML(logger *slog.Logger, configTOML string, opts .
 	}
 
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
-	rt, featuresByName, err := constructRuntimeFromParsedTOML(logger, parsed, NoopModuleInfra(), parsedOpts.additionalSpecs...)
+	infra := NoopModuleInfra()
+	infra.build = starlarkOnly
+	rt, featuresByName, err := constructRuntimeFromParsedTOML(logger, parsed, infra, parsedOpts.additionalSpecs...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -422,6 +427,7 @@ func BuildHTTPMuxFromTOML(logger *slog.Logger, configTOML string, infra ModuleIn
 	}
 
 	parsedOpts := parseDynamicDefinitionOptions(opts...)
+	infra.build = starlarkOnly
 	tenantRuntime, err := constructTenantRuntime(logger, parsed, infra, parsedOpts.additionalSpecs...)
 	if err != nil {
 		return nil, err

@@ -71,9 +71,23 @@ func registryModuleSpec(r modules.Registered) ModuleSpecConstructor {
 		if infra.build == admissionOnly {
 			return nil, nil
 		}
-		if infra.build == withActivities && r.Spec.Activities != nil {
+		if (infra.build == withActivities || infra.build == allRegistrations) && r.Spec.Activities != nil {
 			platform.Core = nil
-			if err := r.Spec.Activities(cfg, platform, w); err != nil {
+			if err := r.Spec.Activities(cfg, platform, struct{ worker.ActivityRegistrar }{w}); err != nil {
+				return nil, err
+			}
+		}
+		if infra.build == allRegistrations && r.Spec.Workflows != nil {
+			// A standalone lookup has no LoadAll roster. Resolve a queried
+			// dependency through the loader, not just its TOML table.
+			has := func(name string) bool {
+				if name == r.Name {
+					return true
+				}
+				_, err := l.LoadByName(name)
+				return err == nil
+			}
+			if err := registerModuleWorkflows(r, infra, w, has); err != nil {
 				return nil, err
 			}
 		}
@@ -106,25 +120,8 @@ func registerWorkflows(loaded []modules.ModuleFeatures, infra ModuleInfra) error
 			capture = newCapturingWorker()
 			w = capture
 		}
-		m := infra.Maestro(w)
-		var invalid error
-		err := r.Spec.Workflows(modules.WorkflowRegistrar{
-			TaskQueue: w.TaskQueue(), Has: has,
-			GetEntrypoints: m.GetEntrypoints, ExecuteWorkflow: m.ExecuteWorkflowFromWorkflow,
-			RegisterWorkflow: func(name string, fn any) {
-				prefix, suffix, qualified := strings.Cut(name, "/")
-				if (qualified && (prefix != f.Name || suffix == "")) || (!qualified && !slices.Contains(r.LegacyWorkflowNames, name)) {
-					invalid = namespaceError("workflow", name, f.Name)
-					return
-				}
-				w.RegisterWorkflow(name, fn)
-			},
-		})
-		if err != nil {
-			return fmt.Errorf("register workflows for %q: %w", f.Name, err)
-		}
-		if invalid != nil {
-			return invalid
+		if err := registerModuleWorkflows(r, infra, w, has); err != nil {
+			return err
 		}
 		if capture != nil {
 			loaded[i].Workflows = modules.NewWorkflows(capture.StrippedWorkflows(f.Name))
@@ -133,14 +130,25 @@ func registerWorkflows(loaded []modules.ModuleFeatures, infra ModuleInfra) error
 	return nil
 }
 
-func collectSchedules(loaded []modules.ModuleFeatures, configs map[string]modules.ModuleConfig, taskQueue string) {
-	env := modules.ScheduleEnv{TaskQueue: taskQueue, Has: admitted(loaded)}
-	for i, f := range loaded {
-		if cfg, ok := configs[f.Name]; ok {
-			r, _ := modules.LookupConstruct(f.Name)
-			loaded[i].Schedules = r.Spec.Schedules(cfg, env)
-		}
+func registerModuleWorkflows(r modules.Registered, infra ModuleInfra, w worker.Worker, has func(string) bool) error {
+	m := infra.Maestro(w)
+	var invalid error
+	err := r.Spec.Workflows(modules.WorkflowRegistrar{
+		TaskQueue: w.TaskQueue(), Has: has,
+		GetEntrypoints: m.GetEntrypoints, ExecuteWorkflow: m.ExecuteWorkflowFromWorkflow,
+		RegisterWorkflow: func(name string, fn any) {
+			prefix, suffix, qualified := strings.Cut(name, "/")
+			if (qualified && (prefix != r.Name || suffix == "")) || (!qualified && !slices.Contains(r.LegacyWorkflowNames, name)) {
+				invalid = namespaceError("workflow", name, r.Name)
+				return
+			}
+			w.RegisterWorkflow(name, fn)
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("register workflows for %q: %w", r.Name, err)
 	}
+	return invalid
 }
 
 // registrySpecs returns a spec per registered constructor, in registration
@@ -152,9 +160,7 @@ func registrySpecs(parsed *ParsedTOMLConfig, infra ModuleInfra) []modules.Module
 		if construct, ok := infra.constructors[r.Name]; ok {
 			r.Construct, r.Spec = construct, nil
 		}
-		spec := registryModuleSpec(r)(parsed, infra)
-		spec.Split = r.Spec != nil
-		specs = append(specs, spec)
+		specs = append(specs, registryModuleSpec(r)(parsed, infra))
 	}
 	return specs
 }

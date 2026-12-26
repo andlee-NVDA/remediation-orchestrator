@@ -80,7 +80,6 @@ type Spec[C ModuleConfig] struct {
 	Workflows  func(WorkflowRegistrar) error
 	Activities func(C, Infra, worker.ActivityRegistrar) error
 	Schedules  func(C, ScheduleEnv) []client.ScheduleOptions
-	Requires   []string // Reserved for admission of hard dependencies.
 }
 
 type WorkflowRegistrar struct {
@@ -101,7 +100,7 @@ func Register[V any, C interface {
 	*V
 	ModuleConfig
 }](name string, spec Spec[C]) {
-	s := &Spec[ModuleConfig]{Starlark: spec.Starlark, Workflows: spec.Workflows, Requires: spec.Requires}
+	s := &Spec[ModuleConfig]{Starlark: spec.Starlark, Workflows: spec.Workflows}
 	if fn := spec.Schedules; fn != nil {
 		s.Schedules = func(cfg ModuleConfig, env ScheduleEnv) []client.ScheduleOptions {
 			return fn(cfg.(C), env)

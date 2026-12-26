@@ -161,12 +161,7 @@ func inProcessRuntime(name string) bool {
 	return ok && (r.Builtin || r.ProcessRuntime)
 }
 
-// loadStaticModules loads specs and returns the load error of any registered
-// builtin LoadAll did not build. A builtin is never optional, since scripts
-// call its functions by bare name, but LoadAll skips a module that reads as
-// not configured, such as one whose hard dependency is a tenant module stubbed
-// under DynamicLoading.
-func loadStaticModules(parsed *ParsedTOMLConfig, infra ModuleInfra) ([]modules.ModuleFeatures, error) {
+func buildStaticModules(parsed *ParsedTOMLConfig, infra ModuleInfra) ([]modules.ModuleFeatures, error) {
 	specs := moduleSpecs(parsed, infra)
 	if DynamicLoading {
 		// Keep tenant specs as absent stubs so optional dependencies resolve.
@@ -180,6 +175,22 @@ func loadStaticModules(parsed *ParsedTOMLConfig, infra ModuleInfra) ([]modules.M
 			}
 		}
 	}
+	loaded, err := loadStaticModules(specs)
+	if err != nil {
+		return nil, err
+	}
+	if err = registerWorkflows(loaded, infra); err != nil {
+		return nil, err
+	}
+	return loaded, nil
+}
+
+// loadStaticModules loads specs and returns the load error of any registered
+// builtin LoadAll did not build. A builtin is never optional, since scripts
+// call its functions by bare name, but LoadAll skips a module that reads as
+// not configured, such as one whose hard dependency is a tenant module stubbed
+// under DynamicLoading.
+func loadStaticModules(specs []modules.ModuleSpec) ([]modules.ModuleFeatures, error) {
 	loader := modules.NewLoader(specs...)
 	loaded, err := loader.LoadAll()
 	if err != nil {
@@ -189,12 +200,9 @@ func loadStaticModules(parsed *ParsedTOMLConfig, infra ModuleInfra) ([]modules.M
 		if !r.Builtin {
 			continue
 		}
-		if err = loader.RequireLoaded(r.Name); err != nil {
+		if _, err = loader.LoadByName(r.Name); err != nil {
 			return nil, fmt.Errorf("builtin %q did not load: %w", r.Name, err)
 		}
-	}
-	if err = registerWorkflows(loaded, infra); err != nil {
-		return nil, err
 	}
 	return loaded, nil
 }
@@ -237,7 +245,7 @@ func NewModulesFromParsedTOMLConfig(
 		build:        withActivities,
 	}
 
-	loaded, err := loadStaticModules(parsedTOMLConfig, infra)
+	loaded, err := buildStaticModules(parsedTOMLConfig, infra)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +260,7 @@ func NewModulesFromParsedTOMLConfig(
 	for _, spec := range sources {
 		scriptrt.RegisterFileSource(spec.Name, spec.Source)
 	}
-	collectSchedules(loaded, infra.scheduleConfigs, w.TaskQueue())
+	collectSchedules(loaded, infra.scheduleConfigs, w)
 
 	// Register materialized view refresh schedules for modules that implement MaterializedViewProvider
 	if dbPool != nil {

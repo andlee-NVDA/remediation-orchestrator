@@ -87,7 +87,7 @@ func configuredButSkipped(l *modules.Loader, parsed *ParsedTOMLConfig, loaded []
 		reason := errUnrecognizedModuleTable
 		if l.Has(name) {
 			// The loader caches the skip, so this returns the error it skipped on.
-			reason = l.RequireLoaded(name)
+			_, reason = l.LoadByName(name)
 		}
 		skipped = append(skipped, skippedModule{name: name, reason: reason})
 	}

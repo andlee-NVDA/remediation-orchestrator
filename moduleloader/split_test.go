@@ -143,8 +143,9 @@ func checkSplitModule(t *testing.T, name, config, script, docsHash string) {
 		t.Fatal(err)
 	}
 	static := infra
+	static.build = withWorkflows
 	static.Core = &core.Maestro{Worker: workertest.NewRecordingWorker()}
-	loaded, err := loadStaticModules(parsed, static)
+	loaded, err := buildStaticModules(parsed, static)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +272,7 @@ func TestKVActivityRegistration(t *testing.T) {
 	register := r.Spec.Activities
 	t.Cleanup(func() { r.Spec.Activities = register })
 	r.Spec.Activities = func(cfg modules.ModuleConfig, infra modules.Infra, w worker.ActivityRegistrar) error {
-		if infra.Core != nil || infra.Config.Datacenter != "activity" {
+		if _, full := w.(worker.Worker); full || infra.Core != nil || infra.Config.Datacenter != "activity" {
 			t.Fatal("expected activity configuration without Core")
 		}
 		return register(cfg, infra, w)
@@ -301,25 +302,32 @@ func TestKVActivityRegistration(t *testing.T) {
 	}
 }
 
-func TestSplitAdmissionAndLegacyDependencies(t *testing.T) {
-	if _, _, err := ConstructDocsRuntimeFromTOML(slog.Default(), "[modules]\nkv=1"); err == nil || !strings.Contains(err.Error(), "decode config for module kv") {
-		t.Fatalf("invalid config: %v", err)
+func TestStandaloneModuleRegistrations(t *testing.T) {
+	parsed, err := NewConfigFromTOML(`[modules.kv]
+[modules.jira.connections.test]
+url="https://jira.example.org"
+authentication.basic.username="test"
+authentication.basic.password="test"`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, config := range []string{"", "[modules.kv]"} {
-		p, err := NewConfigFromTOML(config)
-		if err != nil {
-			t.Fatal(err)
+	infra := NoopModuleInfra()
+	loader := modules.NewLoader(moduleSpecs(parsed, infra)...)
+	_, features, err := constructRuntimeFromParsedTOML(infra.Logger, parsed, infra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, activityName := range map[string]string{"kv": "get", "jira": "serverinfo"} {
+		f, loadErr := loader.LoadByName(name)
+		if loadErr != nil {
+			t.Fatal(loadErr)
 		}
-		l := modules.NewLoader(moduleSpecs(p, NoopModuleInfra())...)
-		if _, err = l.LoadAll(); err != nil {
-			t.Fatal(err)
-		}
-		_, err = modules.LoadDependency[scriptrt.Module](l, "kv")
-		_, _, optional := modules.LoadOptionalDependency[scriptrt.Module](l, "kv")
-		_, _, configured := modules.LoadIfConfigured[scriptrt.Module](l, "kv")
-		for _, e := range []error{err, optional, configured} {
-			if e == nil || !strings.Contains(e.Error(), "legacy dependency") {
-				t.Errorf("expected wiring error, got %v", e)
+		for _, module := range []modules.ModuleFeatures{f, features[name]} {
+			if _, ok := module.Activities.Get(activityName); !ok {
+				t.Errorf("missing %s/%s", name, activityName)
+			}
+			if _, ok := module.Workflows.Get("on_jira_request_query_poller"); name == "jira" && !ok {
+				t.Error("missing Jira request poller")
 			}
 		}
 	}

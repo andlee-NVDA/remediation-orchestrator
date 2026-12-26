@@ -363,7 +363,8 @@ func (s *starFn) bind(rt *Runtime, name string, session *Session) (starlark.Valu
 //
 //   - Begin with one or more implicit parameters: workflow.Context, *starlark.Thread,
 //     or *Session. The session belongs to the script defining the binding, even
-//     when another script calls it via load().
+//     when another script calls it via load(). It is nil during documentation
+//     inspection and for functions on values converted at runtime without a session.
 //   - The Go function must return an error type.
 //   - Parameter docs must be provided for all parameters, excluding implicit parameters, and in the order that they are defined.
 //   - Optional parameters must come after required parameters.

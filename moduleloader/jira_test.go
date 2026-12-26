@@ -5,6 +5,7 @@ package moduleloader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
@@ -154,8 +156,10 @@ func TestJiraPollersFollowAdmission(t *testing.T) {
 		}
 		var ids []string
 		for _, f := range result.scheduleModules {
-			for _, s := range f.Schedules {
-				ids = append(ids, s.ID)
+			if provider, ok := f.Module.(core.ScheduleProvider); ok && f.Name == "jira" {
+				for _, s := range provider.ScheduleSpecs(w.TaskQueue()) {
+					ids = append(ids, s.ID)
+				}
 			}
 		}
 		if !slices.Contains(ids, "schedule_"+requestPoller) || slices.Contains(ids, "schedule_"+casePoller) != withStore {
@@ -178,8 +182,9 @@ func TestSplitWorkflowNamespace(t *testing.T) {
 			t.Fatal(err)
 		}
 		infra := NoopModuleInfra()
+		infra.build = withWorkflows
 		infra.Core = &core.Maestro{Worker: workertest.NewRecordingWorker()}
-		if _, err = loadStaticModules(parsed, infra); err == nil || !strings.Contains(err.Error(), "registered workflow") {
+		if _, err = buildStaticModules(parsed, infra); err == nil || !strings.Contains(err.Error(), "registered workflow") {
 			t.Errorf("%q: %v", name, err)
 		}
 	}
@@ -220,10 +225,10 @@ func TestJiraScheduleReconciliation(t *testing.T) {
 		name, id, uuid string
 		interval       time.Duration
 	}{
+		{"dynamicSync", tenant.DefaultTenantID, tenant.DefaultTenantUUID.String(), 11 * time.Minute},
 		{"staticSync", tenant.DefaultTenantID, tenant.DefaultTenantUUID.String(), 7 * time.Minute},
 		{"dynamicSync", "other", "00000000-0000-0000-0000-000000000002", 7 * time.Minute},
 		{"dynamicSync", "other", "00000000-0000-0000-0000-000000000002", 9 * time.Minute},
-		{"dynamicSync", tenant.DefaultTenantID, tenant.DefaultTenantUUID.String(), 11 * time.Minute},
 	} {
 		reader.current.Store(&tenant.ConfigSnapshot{ConfigTOML: strings.Replace(config, "7m", tc.interval.String(), 1)})
 		run, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{TaskQueue: w.TaskQueue()}, "syncJira", tc.name, updateModuleSchedulesArgs{TenantID: tc.id, TenantUUID: tc.uuid})
@@ -236,10 +241,17 @@ func TestJiraScheduleReconciliation(t *testing.T) {
 		}
 		wantIDs := map[string]time.Duration{tc.id + ":" + tc.uuid + ":schedule_" + casePoller: tc.interval, tc.id + ":" + tc.uuid + ":schedule_" + requestPoller: 5 * time.Minute}
 		for id, want := range wantIDs {
+			desc, describeErr := c.ScheduleClient().GetHandle(ctx, id).Describe(ctx)
+			if tc.name == "dynamicSync" && tc.id == tenant.DefaultTenantID {
+				var missing *serviceerror.NotFound
+				if !errors.As(describeErr, &missing) || slices.Contains(result.DesiredScheduleIDs, id) {
+					t.Errorf("unexpected default-tenant fallback for %s: %v", id, describeErr)
+				}
+				continue
+			}
 			if !slices.Contains(result.UpdatedScheduleIDs, id) {
 				t.Fatalf("missing %s: %+v", id, result)
 			}
-			desc, describeErr := c.ScheduleClient().GetHandle(ctx, id).Describe(ctx)
 			if describeErr != nil {
 				t.Fatal(describeErr)
 			}
